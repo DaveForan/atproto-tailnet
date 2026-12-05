@@ -272,6 +272,8 @@ impl Stack {
             tcp::SocketBuffer::new(vec![0u8; SOCKET_BUFFER]),
             tcp::SocketBuffer::new(vec![0u8; SOCKET_BUFFER]),
         );
+        // Without it, each timeout sends the whole window again at once.
+        socket.set_congestion_control(tcp::CongestionControl::Reno);
         socket.set_keep_alive(Some(self.limits.keep_alive.into()));
         socket.set_timeout(Some(self.limits.dead_peer_timeout.into()));
         socket

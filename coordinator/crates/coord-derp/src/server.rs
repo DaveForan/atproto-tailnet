@@ -1,6 +1,7 @@
 //! The DERP relay server: handshake, admission, and packet forwarding.
 
 use std::collections::{HashMap, HashSet, VecDeque};
+use std::future::Future;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration;
@@ -12,7 +13,7 @@ use rand::RngCore;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader, BufWriter};
 use tokio::sync::{Notify, Semaphore};
 use tokio::time::Instant;
-use tracing::{debug, info};
+use tracing::{debug, info, warn};
 
 use crate::frame::*;
 
@@ -65,12 +66,18 @@ pub struct DerpConfig {
     pub max_clients: usize,
     /// Packets queued per client before the oldest is dropped.
     pub send_queue_depth: usize,
+    /// Packets from in-process senders queued per client before a new one is dropped.
+    pub local_sender_queue_depth: usize,
     /// Sustained bytes per second a client may send (`None` = unlimited).
     pub bytes_per_second: Option<u64>,
     /// Bytes a client may send in a burst before the rate applies.
     pub burst_bytes: u64,
     /// Interval between keep-alive frames (and admission re-checks).
     pub keep_alive: Duration,
+    /// A client that answers pings is disconnected when a ping stays unanswered this long.
+    pub idle_timeout: Duration,
+    /// A client that takes no bytes of a frame for this long is disconnected.
+    pub write_timeout: Duration,
 }
 
 impl Default for DerpConfig {
@@ -78,11 +85,23 @@ impl Default for DerpConfig {
         Self {
             max_clients: 4096,
             send_queue_depth: 32,
+            local_sender_queue_depth: 512,
             bytes_per_second: Some(4 << 20),
             burst_bytes: 8 << 20,
             keep_alive: KEEP_ALIVE,
+            idle_timeout: 2 * KEEP_ALIVE + Duration::from_secs(30),
+            write_timeout: Duration::from_secs(10),
         }
     }
+}
+
+/// Frames dropped because the queue of their destination was full.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Drops {
+    /// Frames from relay connections, and the relay's own frames.
+    pub from_remote: u64,
+    /// Packets from local clients.
+    pub from_local: u64,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -95,11 +114,15 @@ pub enum DerpError {
     Protocol(&'static str),
     #[error("node is not admitted to this relay")]
     NotAdmitted,
+    #[error("client stopped answering")]
+    Idle,
+    #[error("client stopped reading")]
+    WriteTimeout,
     #[error(transparent)]
     Io(#[from] std::io::Error),
 }
 
-/// Packets queued for an in-process client (it serves many peers at once).
+/// Packets queued in each lane of a local client (it serves many peers at once).
 const LOCAL_QUEUE_DEPTH: usize = 2048;
 
 /// A relay client inside this process. Detaches when dropped.
@@ -155,29 +178,105 @@ enum Outbound {
     KeepAlive,
 }
 
-/// Bounded outbound queue that drops the oldest packet when full.
-/// Fresh packets win because WireGuard retransmits and stale packets are worthless.
+#[derive(Default)]
+struct DropCounters {
+    from_remote: AtomicU64,
+    from_local: AtomicU64,
+}
+
+impl DropCounters {
+    fn read(&self) -> Drops {
+        Drops { from_remote: self.from_remote.load(Ordering::Relaxed), from_local: self.from_local.load(Ordering::Relaxed) }
+    }
+
+    /// Returns the counts and sets them to zero.
+    fn take(&self) -> Drops {
+        Drops { from_remote: self.from_remote.swap(0, Ordering::Relaxed), from_local: self.from_local.swap(0, Ordering::Relaxed) }
+    }
+}
+
+/// One lane for each kind of sender, so that neither kind displaces the other.
+#[derive(Default)]
+struct Lanes {
+    from_remote: VecDeque<Outbound>,
+    from_local: VecDeque<Outbound>,
+    /// The lane that `pop` serves first. It alternates, so neither lane starves.
+    local_first: bool,
+}
+
+/// Bounded outbound queue of one client.
 struct SendQueue {
-    items: Mutex<VecDeque<Outbound>>,
+    lanes: Mutex<Lanes>,
     notify: Notify,
     closed: AtomicBool,
     depth: usize,
+    local_depth: usize,
+    /// Drops that no log line reported yet.
+    unreported: DropCounters,
+    /// The relay's counters, for all clients.
+    total: Arc<DropCounters>,
 }
 
 impl SendQueue {
+    fn new(depth: usize, local_depth: usize, total: Arc<DropCounters>) -> Self {
+        Self {
+            lanes: Mutex::new(Lanes::default()),
+            notify: Notify::new(),
+            closed: AtomicBool::new(false),
+            depth: depth.max(1),
+            local_depth: local_depth.max(1),
+            unreported: DropCounters::default(),
+            total,
+        }
+    }
+
+    /// Queues a frame from a relay connection or from the relay itself. A full lane drops its oldest frame.
+    // Fresh packets win, because WireGuard retransmits and stale packets are worthless.
     fn push(&self, item: Outbound) {
-        {
-            let mut q = self.items.lock().unwrap_or_else(|e| e.into_inner());
-            if q.len() >= self.depth {
-                q.pop_front();
+        let full = {
+            let mut lanes = self.lanes.lock().unwrap_or_else(|e| e.into_inner());
+            let full = lanes.from_remote.len() >= self.depth;
+            if full {
+                lanes.from_remote.pop_front();
             }
-            q.push_back(item);
+            lanes.from_remote.push_back(item);
+            full
+        };
+        if full {
+            self.unreported.from_remote.fetch_add(1, Ordering::Relaxed);
+            self.total.from_remote.fetch_add(1, Ordering::Relaxed);
         }
         self.notify.notify_one();
     }
 
+    /// Queues a packet from a local client. A full lane refuses the new packet.
+    // A local client hands over a whole TCP window at once, and the receiver needs the start of the window first.
+    fn push_from_local(&self, item: Outbound) {
+        let room = {
+            let mut lanes = self.lanes.lock().unwrap_or_else(|e| e.into_inner());
+            let room = lanes.from_local.len() < self.local_depth;
+            if room {
+                lanes.from_local.push_back(item);
+            }
+            room
+        };
+        if room {
+            self.notify.notify_one();
+        } else {
+            self.unreported.from_local.fetch_add(1, Ordering::Relaxed);
+            self.total.from_local.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
     fn pop(&self) -> Option<Outbound> {
-        self.items.lock().unwrap_or_else(|e| e.into_inner()).pop_front()
+        let mut lanes = self.lanes.lock().unwrap_or_else(|e| e.into_inner());
+        let local_first = lanes.local_first;
+        lanes.local_first = !local_first;
+        if local_first {
+            lanes.from_local.pop_front().or_else(|| lanes.from_remote.pop_front())
+        } else {
+            lanes.from_remote.pop_front().or_else(|| lanes.from_local.pop_front())
+        }
     }
 
     fn close(&self) {
@@ -195,6 +294,12 @@ struct Client {
     scope: RwLock<Scope>,
     /// An in-process client (the gateway). It has no connection to close.
     local: bool,
+    /// The client said that it answers pings. Only such a client can be found silent.
+    can_ack_pings: bool,
+    /// Asks the writer for a ping. The ping is not queued, because a full queue must not drop it.
+    ping_due: AtomicBool,
+    /// When the writer sent the oldest ping that no frame from the client followed.
+    unanswered_since: Mutex<Option<Instant>>,
     queue: SendQueue,
     /// Peers that sent packets here; told when this client disconnects.
     senders: Mutex<HashSet<[u8; 32]>>,
@@ -208,6 +313,31 @@ impl Client {
     fn set_scope(&self, scope: Scope) {
         *self.scope.write().unwrap_or_else(|e| e.into_inner()) = scope;
     }
+
+    /// Any frame from the client answers the pings before it.
+    fn heard(&self) {
+        *self.unanswered_since.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    }
+
+    fn pinged(&self) {
+        self.unanswered_since.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(Instant::now);
+    }
+
+    fn unanswered_for(&self) -> Duration {
+        self.unanswered_since.lock().unwrap_or_else(|e| e.into_inner()).map_or(Duration::ZERO, |at| at.elapsed())
+    }
+
+    fn report_drops(&self) {
+        let drops = self.queue.unreported.take();
+        if drops != Drops::default() {
+            warn!(
+                node = %hex::encode(&self.key[..8]),
+                from_remote = drops.from_remote,
+                from_local = drops.from_local,
+                "derp client queue was full: frames dropped"
+            );
+        }
+    }
 }
 
 pub struct DerpServer {
@@ -218,6 +348,7 @@ pub struct DerpServer {
     clients: RwLock<HashMap<[u8; 32], Arc<Client>>>,
     next_id: AtomicU64,
     conns: Arc<Semaphore>,
+    dropped: Arc<DropCounters>,
 }
 
 impl DerpServer {
@@ -232,6 +363,7 @@ impl DerpServer {
             config,
             clients: RwLock::new(HashMap::new()),
             next_id: AtomicU64::new(1),
+            dropped: Arc::default(),
         }
     }
 
@@ -244,6 +376,11 @@ impl DerpServer {
         self.clients.read().unwrap_or_else(|e| e.into_inner()).len()
     }
 
+    /// Frames dropped at full client queues since the relay started.
+    pub fn drops(&self) -> Drops {
+        self.dropped.read()
+    }
+
     /// Attaches an in-process relay client (the gateway, ADR-0029).
     /// It needs no handshake because the caller is trusted code that states its own key and scope.
     pub fn attach_local(self: &Arc<Self>, key: [u8; 32], scope: Scope) -> LocalClient {
@@ -252,12 +389,10 @@ impl DerpServer {
             key,
             scope: RwLock::new(scope),
             local: true,
-            queue: SendQueue {
-                items: Mutex::new(VecDeque::new()),
-                notify: Notify::new(),
-                closed: AtomicBool::new(false),
-                depth: LOCAL_QUEUE_DEPTH,
-            },
+            can_ack_pings: false,
+            ping_due: AtomicBool::new(false),
+            unanswered_since: Mutex::new(None),
+            queue: SendQueue::new(LOCAL_QUEUE_DEPTH, LOCAL_QUEUE_DEPTH, self.dropped.clone()),
             senders: Mutex::new(HashSet::new()),
         });
         self.clients
@@ -312,7 +447,7 @@ impl DerpServer {
         write_frame(&mut w, FRAME_SERVER_KEY, &[MAGIC, &self.public]).await?;
         w.flush().await?;
 
-        let key = tokio::time::timeout(HANDSHAKE_TIMEOUT, self.read_client_info(&mut r))
+        let (key, can_ack_pings) = tokio::time::timeout(HANDSHAKE_TIMEOUT, self.read_client_info(&mut r))
             .await
             .map_err(|_| DerpError::HandshakeTimeout)??;
         let scope = self.admission.admit(&key).await.ok_or(DerpError::NotAdmitted)?;
@@ -326,12 +461,10 @@ impl DerpServer {
             key,
             scope: RwLock::new(scope),
             local: false,
-            queue: SendQueue {
-                items: Mutex::new(VecDeque::new()),
-                notify: Notify::new(),
-                closed: AtomicBool::new(false),
-                depth: self.config.send_queue_depth.max(1),
-            },
+            can_ack_pings,
+            ping_due: AtomicBool::new(false),
+            unanswered_since: Mutex::new(None),
+            queue: SendQueue::new(self.config.send_queue_depth, self.config.local_sender_queue_depth, self.dropped.clone()),
             senders: Mutex::new(HashSet::new()),
         });
         // The newest connection for a key becomes the active one. An older
@@ -342,12 +475,15 @@ impl DerpServer {
             .insert(key, client.clone());
         debug!(node = %hex::encode(&key[..8]), "derp client connected");
 
+        // The watch runs beside the writer: a client that stops reading cannot stop the checks.
         let result = tokio::select! {
             r = self.read_loop(&client, &mut r) => r,
             w = self.write_loop(&client, &mut w) => w,
+            c = self.watch_loop(&client) => c,
         };
         client.queue.close();
         self.unregister(&client);
+        client.report_drops();
         debug!(node = %hex::encode(&key[..8]), "derp client disconnected");
         match result {
             // A client closing its connection is the normal way a session ends.
@@ -356,7 +492,8 @@ impl DerpServer {
         }
     }
 
-    async fn read_client_info<R: AsyncRead + Unpin>(&self, r: &mut R) -> Result<[u8; 32], DerpError> {
+    /// Returns the client's key and whether the client answers pings.
+    async fn read_client_info<R: AsyncRead + Unpin>(&self, r: &mut R) -> Result<([u8; 32], bool), DerpError> {
         let (ty, len) = read_header(r).await?;
         let len = len as usize;
         if ty != FRAME_CLIENT_INFO {
@@ -381,7 +518,7 @@ impl DerpServer {
         if info.version != PROTOCOL_VERSION {
             return Err(DerpError::Protocol("unsupported protocol version"));
         }
-        Ok(key)
+        Ok((key, info.can_ack_pings))
     }
 
     fn seal(&self, to: &[u8; 32], plain: &[u8]) -> Result<([u8; NONCE_LEN], Vec<u8>), DerpError> {
@@ -401,6 +538,7 @@ impl DerpServer {
         let mut not_here = NoticeLimiter::new();
         loop {
             let (ty, len) = read_header(r).await?;
+            client.heard();
             match ty {
                 FRAME_SEND_PACKET => {
                     let len = len as usize;
@@ -456,7 +594,12 @@ impl DerpServer {
                         senders.insert(from.key);
                     }
                 }
-                t.queue.push(Outbound::Packet { src: from.key, data });
+                let item = Outbound::Packet { src: from.key, data };
+                if from.local {
+                    t.queue.push_from_local(item);
+                } else {
+                    t.queue.push(item);
+                }
             }
             None => {
                 // Only disco (path discovery) packets get a "not here" reply:
@@ -469,37 +612,66 @@ impl DerpServer {
     }
 
     async fn write_loop<W: AsyncWrite + Unpin>(&self, client: &Arc<Client>, w: &mut W) -> Result<(), DerpError> {
-        let mut next_keep_alive = Instant::now() + self.keep_alive_interval();
         loop {
-            while let Some(item) = client.queue.pop() {
+            loop {
+                if client.ping_due.swap(false, Ordering::AcqRel) {
+                    self.write(client, w, FRAME_PING, &[&rand::random::<[u8; 8]>()]).await?;
+                    client.pinged();
+                }
+                let Some(item) = client.queue.pop() else { break };
                 match item {
-                    Outbound::Packet { src, data } => write_frame(w, FRAME_RECV_PACKET, &[&src, &data]).await?,
-                    Outbound::PeerGone { key, reason } => write_frame(w, FRAME_PEER_GONE, &[&key, &[reason]]).await?,
-                    Outbound::Pong(p) => write_frame(w, FRAME_PONG, &[&p]).await?,
-                    Outbound::KeepAlive => write_frame(w, FRAME_KEEP_ALIVE, &[]).await?,
+                    Outbound::Packet { src, data } => self.write(client, w, FRAME_RECV_PACKET, &[&src, &data]).await?,
+                    Outbound::PeerGone { key, reason } => self.write(client, w, FRAME_PEER_GONE, &[&key, &[reason]]).await?,
+                    Outbound::Pong(p) => self.write(client, w, FRAME_PONG, &[&p]).await?,
+                    Outbound::KeepAlive => self.write(client, w, FRAME_KEEP_ALIVE, &[]).await?,
                 }
             }
-            w.flush().await?;
+            self.within_write_timeout(client, w.flush()).await?;
             if client.queue.closed.load(Ordering::Acquire) {
                 return Ok(());
             }
-            tokio::select! {
-                _ = client.queue.notify.notified() => {}
-                _ = tokio::time::sleep_until(next_keep_alive) => {
-                    // A node removed or suspended after it connected loses the relay here.
-                    match self.admission.admit(&client.key).await {
-                        None => {
-                            info!(node = %hex::encode(&client.key[..8]), "derp client no longer admitted");
-                            return Err(DerpError::NotAdmitted);
-                        }
-                        // The client's reach follows its tenant, for example a child that
-                        // turned Closed or a parent that was suspended.
-                        Some(scope) => client.set_scope(scope),
-                    }
-                    client.queue.push(Outbound::KeepAlive);
-                    next_keep_alive = Instant::now() + self.keep_alive_interval();
-                }
+            client.queue.notify.notified().await;
+        }
+    }
+
+    async fn write<W: AsyncWrite + Unpin>(&self, client: &Client, w: &mut W, frame_type: u8, parts: &[&[u8]]) -> Result<(), DerpError> {
+        self.within_write_timeout(client, write_frame(w, frame_type, parts)).await
+    }
+
+    /// Fails a write that the client does not take. Such a client is gone, or it holds the connection open on purpose.
+    async fn within_write_timeout(&self, client: &Client, write: impl Future<Output = std::io::Result<()>>) -> Result<(), DerpError> {
+        match tokio::time::timeout(self.config.write_timeout, write).await {
+            Ok(done) => Ok(done?),
+            Err(_) => {
+                info!(node = %hex::encode(&client.key[..8]), "derp client stopped reading");
+                Err(DerpError::WriteTimeout)
             }
+        }
+    }
+
+    /// Periodic checks of one connection, at each keep-alive.
+    async fn watch_loop(&self, client: &Arc<Client>) -> Result<(), DerpError> {
+        loop {
+            tokio::time::sleep(self.keep_alive_interval()).await;
+            // A node removed or suspended after it connected loses the relay here.
+            match self.admission.admit(&client.key).await {
+                None => {
+                    info!(node = %hex::encode(&client.key[..8]), "derp client no longer admitted");
+                    return Err(DerpError::NotAdmitted);
+                }
+                // The client's reach follows its tenant, for example a child that
+                // turned Closed or a parent that was suspended.
+                Some(scope) => client.set_scope(scope),
+            }
+            client.report_drops();
+            if client.can_ack_pings {
+                if client.unanswered_for() > self.config.idle_timeout {
+                    info!(node = %hex::encode(&client.key[..8]), "derp client stopped answering");
+                    return Err(DerpError::Idle);
+                }
+                client.ping_due.store(true, Ordering::Release);
+            }
+            client.queue.push(Outbound::KeepAlive);
         }
     }
 
@@ -539,6 +711,8 @@ impl DerpServer {
 struct ClientInfo {
     #[serde(default)]
     version: u32,
+    #[serde(default, rename = "CanAckPings")]
+    can_ack_pings: bool,
 }
 
 fn looks_like_disco(data: &[u8]) -> bool {
@@ -608,6 +782,10 @@ mod tests {
 
     impl TestClient {
         async fn connect(server: &Arc<DerpServer>, seed: u8) -> Result<Self, String> {
+            Self::connect_as(server, seed, br#"{"version":2,"CanAckPings":true}"#).await
+        }
+
+        async fn connect_as(server: &Arc<DerpServer>, seed: u8, info: &[u8]) -> Result<Self, String> {
             let (a, b) = tokio::io::duplex(1 << 20);
             let srv = server.clone();
             tokio::spawn(async move {
@@ -629,7 +807,7 @@ mod tests {
             let salsa = SalsaBox::new(&PublicKey::from(server_key), &secret);
             let nonce = [seed; 24];
             let sealed = salsa
-                .encrypt(crypto_box::Nonce::from_slice(&nonce), &br#"{"version":2,"CanAckPings":true}"#[..])
+                .encrypt(crypto_box::Nonce::from_slice(&nonce), info)
                 .unwrap();
             write_frame(&mut c.io, FRAME_CLIENT_INFO, &[&key, &nonce, &sealed]).await.unwrap();
 
@@ -650,7 +828,7 @@ mod tests {
             write_frame(&mut self.io, FRAME_SEND_PACKET, &[&dst, data]).await.unwrap();
         }
 
-        /// Next frame that is not a keep-alive.
+        /// Next frame that is not a keep-alive or a ping.
         async fn recv(&mut self) -> (u8, Vec<u8>) {
             loop {
                 let (ty, len) = tokio::time::timeout(Duration::from_secs(2), read_header(&mut self.io))
@@ -659,19 +837,32 @@ mod tests {
                     .unwrap();
                 let mut body = vec![0u8; len as usize];
                 self.io.read_exact(&mut body).await.unwrap();
-                if ty != FRAME_KEEP_ALIVE {
+                if ty != FRAME_KEEP_ALIVE && ty != FRAME_PING {
                     return (ty, body);
                 }
             }
         }
 
-        /// No frame other than keep-alives for a short while.
+        /// Answers each ping with a pong for the time `d`, as a live client does.
+        async fn answer_pings_for(&mut self, d: Duration) {
+            let deadline = tokio::time::Instant::now() + d;
+            while let Ok(header) = tokio::time::timeout_at(deadline, read_header(&mut self.io)).await {
+                let (ty, len) = header.unwrap();
+                let mut body = vec![0u8; len as usize];
+                self.io.read_exact(&mut body).await.unwrap();
+                if ty == FRAME_PING {
+                    write_frame(&mut self.io, FRAME_PONG, &[&body]).await.unwrap();
+                }
+            }
+        }
+
+        /// No frame other than keep-alives and pings for a short while.
         async fn expect_silence(&mut self) {
             let deadline = tokio::time::Instant::now() + Duration::from_millis(150);
             loop {
                 match tokio::time::timeout_at(deadline, read_header(&mut self.io)).await {
                     Err(_) => return,
-                    Ok(Ok((FRAME_KEEP_ALIVE, len))) => {
+                    Ok(Ok((FRAME_KEEP_ALIVE | FRAME_PING, len))) => {
                         let mut body = vec![0u8; len as usize];
                         self.io.read_exact(&mut body).await.unwrap();
                     }
@@ -924,15 +1115,133 @@ mod tests {
         assert!(matches!(closed, Ok(0) | Err(_)));
     }
 
-    #[tokio::test]
-    async fn full_queue_drops_the_oldest_packet() {
-        let q = SendQueue { items: Mutex::new(VecDeque::new()), notify: Notify::new(), closed: AtomicBool::new(false), depth: 2 };
+    fn popped(q: &SendQueue) -> Vec<u8> {
+        std::iter::from_fn(|| q.pop())
+            .map(|item| match item {
+                Outbound::Pong(p) => p[0],
+                _ => panic!("the tests queue only pongs"),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn full_queue_drops_the_oldest_packet() {
+        let total = Arc::<DropCounters>::default();
+        let q = SendQueue::new(2, 2, total.clone());
         for i in 0..3u8 {
             q.push(Outbound::Pong([i; 8]));
         }
-        assert!(matches!(q.pop(), Some(Outbound::Pong(p)) if p == [1; 8]));
-        assert!(matches!(q.pop(), Some(Outbound::Pong(p)) if p == [2; 8]));
-        assert!(q.pop().is_none());
+        assert_eq!(popped(&q), [1, 2]);
+        assert_eq!(total.read(), Drops { from_remote: 1, from_local: 0 });
+        assert_eq!(q.unreported.take(), total.read());
+        assert_eq!(q.unreported.take(), Drops::default());
+    }
+
+    #[test]
+    fn a_full_local_lane_refuses_the_new_packet() {
+        let total = Arc::<DropCounters>::default();
+        let q = SendQueue::new(2, 3, total.clone());
+        for i in 0..5u8 {
+            q.push_from_local(Outbound::Pong([i; 8]));
+        }
+        assert_eq!(popped(&q), [0, 1, 2]);
+        assert_eq!(total.read(), Drops { from_remote: 0, from_local: 2 });
+        assert_eq!(q.unreported.take(), total.read());
+    }
+
+    #[test]
+    fn the_lanes_take_turns_and_do_not_displace_each_other() {
+        let total = Arc::<DropCounters>::default();
+        let q = SendQueue::new(2, 2, total.clone());
+        q.push(Outbound::Pong([10; 8]));
+        q.push(Outbound::Pong([11; 8]));
+        for i in 20..23u8 {
+            q.push_from_local(Outbound::Pong([i; 8])); // 22 finds the lane full
+        }
+        q.push(Outbound::Pong([12; 8])); // displaces 10, and no local packet
+        assert_eq!(popped(&q), [11, 20, 12, 21]);
+        assert_eq!(total.read(), Drops { from_remote: 1, from_local: 1 });
+    }
+
+    #[tokio::test]
+    async fn a_burst_from_a_local_client_reaches_a_relay_connection_whole_and_in_order() {
+        let s = server(Arc::new(AllowAll));
+        let gateway = s.attach_local([9; 32], Scope { tenant: [0; 16], parent: None });
+        let mut device = TestClient::connect(&s, 1).await.unwrap();
+        wait_for_clients(&s, 2).await;
+
+        // One TCP window and more, handed over before the connection's writer runs
+        for i in 0..100u8 {
+            gateway.send(device.key, Bytes::from(vec![i; 1200]));
+        }
+        for i in 0..100u8 {
+            let (ty, body) = device.recv().await;
+            assert_eq!((ty, body[32]), (FRAME_RECV_PACKET, i));
+        }
+        assert_eq!(s.drops(), Drops::default());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_client_that_stops_answering_pings_is_disconnected() {
+        let config = DerpConfig { idle_timeout: 2 * KEEP_ALIVE, ..DerpConfig::default() };
+        let s = Arc::new(DerpServer::new([42; 32], Arc::new(AllowAll), config));
+        let mut live = TestClient::connect(&s, 1).await.unwrap();
+        let silent = TestClient::connect(&s, 2).await.unwrap();
+        // A client that never said it answers pings cannot be found silent.
+        let old = TestClient::connect_as(&s, 3, br#"{"version":2}"#).await.unwrap();
+        wait_for_clients(&s, 3).await;
+
+        live.answer_pings_for(5 * KEEP_ALIVE).await;
+
+        assert!(s.scope_of(&live.key).is_some());
+        assert!(s.scope_of(&old.key).is_some());
+        assert!(s.scope_of(&silent.key).is_none());
+    }
+
+    /// Fills the connection of `to` until its writer cannot write any more.
+    async fn flood(from: &LocalClient, to: [u8; 32]) {
+        for _ in 0..200 {
+            for _ in 0..50 {
+                from.send(to, Bytes::from(vec![0u8; 1200]));
+            }
+            tokio::task::yield_now().await;
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_client_that_stops_reading_is_disconnected() {
+        let s = server(Arc::new(AllowAll));
+        let gateway = s.attach_local([9; 32], Scope { tenant: [0; 16], parent: None });
+        let stuck = TestClient::connect(&s, 1).await.unwrap();
+        wait_for_clients(&s, 2).await;
+
+        flood(&gateway, stuck.key).await;
+        assert!(s.scope_of(&stuck.key).is_some());
+        tokio::time::sleep(DerpConfig::default().write_timeout + Duration::from_secs(1)).await;
+        assert!(s.scope_of(&stuck.key).is_none());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_client_that_stops_reading_still_loses_the_relay_when_it_loses_admission() {
+        struct Until(AtomicBool);
+        #[async_trait::async_trait]
+        impl Admission for Until {
+            async fn admit(&self, _k: &[u8; 32]) -> Option<Scope> {
+                self.0.load(Ordering::SeqCst).then_some(Scope { tenant: [0; 16], parent: None })
+            }
+        }
+        let admission = Arc::new(Until(AtomicBool::new(true)));
+        // The write timeout is out of the way: only the admission check can end the connection.
+        let config = DerpConfig { write_timeout: Duration::from_secs(24 * 3600), ..DerpConfig::default() };
+        let s = Arc::new(DerpServer::new([42; 32], admission.clone(), config));
+        let gateway = s.attach_local([9; 32], Scope { tenant: [0; 16], parent: None });
+        let stuck = TestClient::connect(&s, 1).await.unwrap();
+        wait_for_clients(&s, 2).await;
+        flood(&gateway, stuck.key).await;
+
+        admission.0.store(false, Ordering::SeqCst);
+        tokio::time::sleep(2 * KEEP_ALIVE).await;
+        assert!(s.scope_of(&stuck.key).is_none());
     }
 
     #[tokio::test]

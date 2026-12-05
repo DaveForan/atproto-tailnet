@@ -6,4 +6,4 @@ pub mod frame;
 pub mod server;
 pub mod stun;
 
-pub use server::{Admission, AllowAll, DerpConfig, DerpError, DerpServer, LocalClient, Scope};
+pub use server::{Admission, AllowAll, DerpConfig, DerpError, DerpServer, Drops, LocalClient, Scope};

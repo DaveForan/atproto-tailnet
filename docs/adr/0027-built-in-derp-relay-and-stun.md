@@ -45,7 +45,16 @@ is not a dependency.
   `SendPacket` → `RecvPacket` forwarding, `KeepAlive`, `Ping`/`Pong`,
   `NotePreferred` and `PeerGone`.
 - One task per connection, a map from node key to connection, a bounded send
-  queue per connection (drop on overflow, the same as the reference behavior).
+  queue per connection. The queue has two lanes. Frames from relay connections
+  drop the oldest frame on overflow, the same as the reference behavior.
+  Packets from an in-process client (the gateway, ADR-0029) have their own
+  lane, which refuses the new packet on overflow: the gateway hands over a
+  whole TCP window at once, and the receiver needs the start of it first.
+- Each connection has periodic checks that run beside its writer: admission,
+  a report of dropped frames, and a ping to each client that answers pings.
+  The relay disconnects a client that leaves a ping unanswered for 150 s, or
+  that takes no bytes of a frame for 10 s. The relay sits behind a reverse
+  proxy, so it cannot use TCP options for this as the reference server does.
 - Helper endpoints: `/derp/probe`, `/derp/latency-check`, `/generate_204`.
 
 ### STUN
