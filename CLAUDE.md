@@ -11,7 +11,7 @@ Tailscale-as-a-service where users authenticate with their AT Protocol (Bluesky)
 - **Auth**: AT Protocol OAuth via `@atproto/oauth-client-node`, identity scope only (`atproto`); no account tokens are kept
 - **Reverse proxy**: Caddy with admin API for dynamic subdomain routing
 - **Security model**: Composable role-based permissions, device approval, lockdown
-- **ADRs**: `docs/adr/` — design decision records (0001-0040; see docs/adr/INDEX.md)
+- **ADRs**: `docs/adr/` — design decision records (0001-0041; see docs/adr/INDEX.md)
 
 ## Deployment
 
@@ -244,7 +244,7 @@ src/
     dashboard.ts           — HTML shell serving React SPA bundles (dashboard + join page)
     helpers.ts             — param(), getTenantForUser, permission checks, login URL helpers; re-exports auth/middleware.ts
     guard.ts               — tenantGuard() / tenantCtx(): the shared tenant guard middleware
-docs/adr/                  — Architecture Decision Records (0001-0040)
+docs/adr/                  — Architecture Decision Records (0001-0041)
 BUILD_PLAN.md              — Phased build tracker
 coordinator/               — Rust mesh coordinator workspace
   crates/

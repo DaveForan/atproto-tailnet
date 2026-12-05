@@ -404,6 +404,13 @@ No service is reachable from the internet. ADR-0031 records the reasons.
 - [x] Drizzle migration 0045 drops the unused tables and columns
 - [ ] Deploy (migration 0045 runs at the first start)
 
+### 6.13 End-to-end HTTPS for named services (ADR-0041) — proposed, not built
+- [ ] `service_posts.tls_mode` (`gateway` | `device`); `tlsMode` in the API, the MCP tool and the board
+- [ ] Coordinator: `DnsRecord.private`, private service domain (`COORD_PRIVATE_SERVICE_DOMAIN`), owner rule, `/health` field
+- [ ] `scripts/service-ca` and the certificate install guide
+- [ ] Real-client test (macOS, Android, userspace Linux); browser DNS over HTTPS and Android Private DNS
+- [ ] Move `local-pilot` to device mode
+
 ### 6.9 Operations (no ADR)
 - [ ] DigitalOcean backups + nightly `pg_dump` and coordinator key off the droplet; test a restore
 - [ ] Uptime check on `/health` and droplet alerts (CPU, memory, disk)
