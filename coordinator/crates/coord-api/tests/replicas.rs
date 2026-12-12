@@ -173,6 +173,44 @@ async fn a_device_registered_at_one_replica_is_a_peer_at_the_other() {
     assert_eq!(map["Peers"].as_array().map(|p| p.len()), Some(1), "{map}");
 }
 
+// Two replicas get one new node key from two machines at the same time. The unique index lets one write through.
+#[tokio::test]
+async fn one_node_key_sent_to_two_replicas_at_once_gives_one_node() {
+    let Some((app_a, state_a)) = replica().await else { return };
+    let (_app_b, state_b) = replica().await.unwrap();
+    let tenant = state_a.store().create_tenant(slug("rep-nk-race"), None, None).await.unwrap().id;
+    let (status, key) = call(&app_a, "POST", "/api/preauth-keys".into(), Some(serde_json::json!({ "tenant_id": tenant.to_string(), "reusable": true }))).await;
+    assert_eq!(status, StatusCode::CREATED, "{key}");
+    let key = key["key"].as_str().unwrap();
+    let register = |state: &Arc<CoordinatorState>, machine: [u8; 32], node_key: [u8; 32]| {
+        let state = state.clone();
+        let body = serde_json::json!({
+            "Version": 2,
+            "NodeKey": format!("nodekey:{}", hex::encode(node_key)),
+            "Auth": { "AuthKey": key },
+            "Hostinfo": { "Hostname": "racer", "OS": "linux" },
+        });
+        async move {
+            let out = coord_api::__test_handle_register_held(&state, &machine, &body.to_string()).await.unwrap();
+            serde_json::from_str::<serde_json::Value>(&out).unwrap()
+        }
+    };
+
+    for round in 0..10 {
+        let (node_key, one, two) = (random_key(), random_key(), random_key());
+        let (a, b) = tokio::join!(
+            tokio::spawn(register(&state_a, one, node_key)),
+            tokio::spawn(register(&state_b, two, node_key)),
+        );
+        let answers = [a.unwrap(), b.unwrap()];
+        let refused: Vec<&str> = answers.iter().filter_map(|a| a["Error"].as_str()).filter(|e| !e.is_empty()).collect();
+        assert_eq!(refused, vec!["this node key belongs to another machine"], "round {round}: {answers:?}");
+        let holder = state_a.store().get_node_by_node_key(&node_key).await.expect("one node holds the key");
+        let nodes = [state_a.store().get_node_by_machine_key(&one).await, state_a.store().get_node_by_machine_key(&two).await];
+        assert_eq!(nodes.iter().flatten().collect::<Vec<_>>(), vec![&holder], "round {round}: the refused machine has no row");
+    }
+}
+
 #[tokio::test]
 async fn a_sign_in_started_at_one_replica_is_approved_at_another_and_finished_at_a_third() {
     let Some((_app_a, state_a)) = replica().await else { return };

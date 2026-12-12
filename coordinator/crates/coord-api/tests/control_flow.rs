@@ -4251,6 +4251,65 @@ async fn a_node_key_of_another_machine_is_refused_and_the_auth_key_is_kept() {
     assert_eq!(ok["MachineAuthorized"], true, "{ok}");
 }
 
+// Two machines send one node key that no machine ever held. The checks in the handler pass for both.
+// The store lets one write through, and the other machine gets the usual refusal.
+#[tokio::test]
+async fn two_machines_registering_one_new_node_key_at_once_give_one_node() {
+    let (_, state, pool, path) = sqlite_state().await;
+    let t = create_test_tenant(&state, "nk-race").await;
+    let auth = state.store().create_preauth_key(t, true).await.unwrap();
+    let register = |machine: [u8; 32], node_key: [u8; 32]| {
+        let (state, auth) = (state.clone(), auth.clone());
+        async move {
+            let body = serde_json::json!({
+                "Version": 2,
+                "NodeKey": format!("nodekey:{}", hex::encode(node_key)),
+                "Auth": { "AuthKey": auth },
+                "Hostinfo": { "Hostname": "racer", "OS": "linux" },
+            });
+            let out = coord_api::__test_handle_register_held(&state, &machine, &body.to_string()).await.unwrap();
+            serde_json::from_str::<serde_json::Value>(&out).unwrap()
+        }
+    };
+
+    for round in 0..20u8 {
+        let node_key = [0x40 + round; 32];
+        let machines = [[round, 1, 0], [round, 2, 0]].map(|head| {
+            let mut m = [7u8; 32];
+            m[..3].copy_from_slice(&head);
+            m
+        });
+        let answers = tokio::join!(register(machines[0], node_key), register(machines[1], node_key));
+        let answers = [answers.0, answers.1];
+        let error = |a: &serde_json::Value| a["Error"].as_str().unwrap_or("").to_string();
+        let refused: Vec<String> = answers.iter().map(error).filter(|e| !e.is_empty()).collect();
+        assert_eq!(refused, vec!["this node key belongs to another machine".to_string()], "round {round}: {answers:?}");
+
+        let holder = state.store().get_node_by_node_key(&node_key).await.expect("one node holds the key");
+        let rows: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM coord_nodes WHERE node_key = ?1")
+            .bind(&node_key[..])
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(rows, 1, "round {round}");
+        let registered: Vec<_> = nodes_of(&state, &machines).await;
+        assert_eq!(registered, vec![holder], "round {round}: the refused machine has no row");
+    }
+    // A refused registration takes no address: the 20 nodes hold the 20 lowest addresses.
+    let addresses: i64 = sqlx::query_scalar("SELECT COUNT(DISTINCT ipv4) FROM coord_nodes").fetch_one(&pool).await.unwrap();
+    assert_eq!(addresses, 20);
+    remove_db(&path);
+}
+
+/// The nodes of `machines` that exist.
+async fn nodes_of(state: &Arc<CoordinatorState>, machines: &[[u8; 32]]) -> Vec<coord_core::NodeId> {
+    let mut out = vec![];
+    for m in machines {
+        out.extend(state.store().get_node_by_machine_key(m).await);
+    }
+    out
+}
+
 #[tokio::test]
 async fn a_map_request_cannot_copy_a_peers_disco_key_or_name_another_node_key() {
     let (app, state) = setup();

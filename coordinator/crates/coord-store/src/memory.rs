@@ -344,6 +344,14 @@ impl MemoryStore {
         tenants.values().cloned().collect()
     }
 
+    /// Refuses `node_key` when a node other than `holder` has it, as the unique index of the SQL stores does.
+    fn node_key_is_free(nodes: &HashMap<NodeId, StoredNode>, node_key: &[u8], holder: Option<NodeId>) -> Result<(), CoordError> {
+        if nodes.values().any(|n| Some(n.id) != holder && n.info.node_key.as_slice() == node_key) {
+            return Err(CoordError::NodeKeyTaken);
+        }
+        Ok(())
+    }
+
     /// Records that `node_key` stopped being the current key of a node of `machine_key`.
     /// Every path that removes a node or changes its node key must call it.
     /// Lock ordering: take it after `nodes`.
@@ -634,6 +642,7 @@ impl MemoryStore {
                         "machine key already registered to a different tenant".into(),
                     ));
                 }
+                Self::node_key_is_free(&nodes, &info.node_key, Some(existing_id))?;
                 let mut info = info;
                 info.hostname = crate::unique_hostname(
                     &info.hostname,
@@ -674,6 +683,7 @@ impl MemoryStore {
 
         // machine_key_index is held, so allocations are serialized.
         let mut nodes = self.nodes.lock().unwrap_or_else(|e| e.into_inner());
+        Self::node_key_is_free(&nodes, &info.node_key, None)?;
         let ipv4 = crate::lowest_free_ipv4(nodes.values().map(|n| n.ipv4))?;
 
         let node_id = {
@@ -735,6 +745,7 @@ impl MemoryStore {
         if let Some(&node_id) = machine_index.get(machine_key) {
             drop(machine_index);
             let mut nodes = self.nodes.lock().unwrap_or_else(|e| e.into_inner());
+            Self::node_key_is_free(&nodes, new_node_key, Some(node_id))?;
             if let Some(node) = nodes.get_mut(&node_id) {
                 if node.info.node_key.as_slice() != new_node_key.as_slice() {
                     self.retire_node_key(&node.info.node_key, &node.info.machine_key);

@@ -34,6 +34,10 @@ pub enum CoordError {
     #[error("protocol error: {0}")]
     Protocol(String),
 
+    /// The store holds this node key for another machine.
+    #[error("the node key belongs to another machine")]
+    NodeKeyTaken,
+
     #[error("storage error: {0}")]
     Storage(#[from] StorageError),
 }

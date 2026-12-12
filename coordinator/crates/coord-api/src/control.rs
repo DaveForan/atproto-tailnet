@@ -89,7 +89,10 @@ pub async fn handle_register(
                 return Ok((serde_json::to_string(&identity_resp)?, None));
             }
             if let Some(old) = rotation {
-                state.store.rotate_node_key(machine_key, &old, &node_key_bytes).await?;
+                match state.store.rotate_node_key(machine_key, &old, &node_key_bytes).await {
+                    Err(coord_core::CoordError::NodeKeyTaken) => return node_key_taken(),
+                    other => other?,
+                }
                 info!(node_id = existing.as_i64(), "node key rotated on re-register");
                 sync_node_routes(state, existing, advertised).await;
                 return Ok((serde_json::to_string(&identity_resp)?, None));
@@ -179,10 +182,10 @@ pub async fn handle_register(
         advertised_routes: advertised,
         hold,
     };
-    let (node_id, ipv4, generation) = state
-        .store
-        .register_node_with(tenant_id, *machine_key, node_info, registration)
-        .await?;
+    let (node_id, ipv4, generation) = match state.store.register_node_with(tenant_id, *machine_key, node_info, registration).await {
+        Err(coord_core::CoordError::NodeKeyTaken) => return node_key_taken(),
+        other => other?,
+    };
     if hostname.is_none() {
         let fallback = sanitize::node_dns_label("", node_id.as_i64());
         if let Err(e) = state.store.rename_node(node_id, fallback).await {
@@ -212,6 +215,13 @@ pub async fn handle_register(
     }
     let resp = registered_response(state, tenant_id, owner.as_deref(), hold);
     Ok((serde_json::to_string(&resp)?, Some(generation)))
+}
+
+/// The refusal when the store finds the node key on another node.
+/// The checks at the start of `handle_register` and the write are not one step, so two machines can pass them together.
+fn node_key_taken() -> Result<(String, Option<u64>), Box<dyn std::error::Error + Send + Sync>> {
+    warn!("register refused: another machine registered the node key at the same time");
+    Ok((serde_json::to_string(&error_response(NODE_KEY_TAKEN_MSG))?, None))
 }
 
 /// Applies the owner's machine lock (ADR-0035 §2) in one atomic store step.

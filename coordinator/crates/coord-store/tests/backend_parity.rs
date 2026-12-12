@@ -4,7 +4,7 @@
 
 use std::sync::Arc;
 
-use coord_core::{NodeInfo, NodeRegistration, PreAuthKeyOptions, TenantId};
+use coord_core::{CoordError, NodeInfo, NodeRegistration, PreAuthKeyOptions, TenantId};
 use coord_core::clock::{self, Duration};
 use coord_store::{PeerEvent, Store};
 use rand::RngCore;
@@ -665,6 +665,101 @@ async fn node_lookup_by_node_key() {
         assert_eq!(s.get_node_by_node_key(&node_key).await, Some(id), "{}", b.name);
         assert_eq!(s.get_node_by_node_key(&rand_bytes::<32>()).await, None, "{}", b.name);
     }
+}
+
+// The store itself refuses a second node with one node key, in every write that sets the key.
+#[tokio::test]
+async fn a_node_key_belongs_to_one_node() {
+    for b in backends().await {
+        let (s, name) = (&b.store, b.name);
+        let t = tenant(s, "one-key").await;
+        let other_tenant = tenant(s, "one-key-other").await;
+        let (mk_a, mk_b) = (rand_bytes::<32>(), rand_bytes::<32>());
+        let a = info("a", mk_a);
+        let nk_a: [u8; 32] = a.node_key.clone().try_into().unwrap();
+        let (id_a, _, _) = s.register_node(t, mk_a, a.clone()).await.unwrap();
+
+        // A new machine with the key of A gets no row, in any tenant.
+        let mut copy = info("copy", mk_b);
+        copy.node_key = nk_a.to_vec();
+        for tenant in [t, other_tenant] {
+            let refused = s.register_node(tenant, mk_b, copy.clone()).await;
+            assert!(matches!(refused, Err(CoordError::NodeKeyTaken)), "{name}: new machine: {refused:?}");
+            assert!(s.get_node_by_machine_key(&mk_b).await.is_none(), "{name}: no row for the copy");
+        }
+
+        // A known machine cannot take the key: not with a registration, not with a rotation.
+        let own = info("b", mk_b);
+        let nk_b: [u8; 32] = own.node_key.clone().try_into().unwrap();
+        let (id_b, _, _) = s.register_node(t, mk_b, own).await.unwrap();
+        let refused = s.register_node(t, mk_b, copy).await;
+        assert!(matches!(refused, Err(CoordError::NodeKeyTaken)), "{name}: known machine: {refused:?}");
+        let refused = s.rotate_node_key(&mk_b, &nk_b, &nk_a).await;
+        assert!(matches!(refused, Err(CoordError::NodeKeyTaken)), "{name}: rotation: {refused:?}");
+        let kept = s.get_node_info(id_b).await.unwrap().info;
+        assert_eq!((kept.node_key, kept.hostname.as_str()), (nk_b.to_vec(), "b"), "{name}: a refused write changes nothing");
+        assert_eq!(s.retired_node_key_holder(&nk_b).await, None, "{name}: a refused write retires nothing");
+        assert_eq!(s.get_node_by_node_key(&nk_a).await, Some(id_a), "{name}");
+
+        // The holder may write its own key again, take a new key, and return to the old one.
+        s.register_node(t, mk_a, a.clone()).await.unwrap();
+        s.rotate_node_key(&mk_a, &nk_a, &nk_a).await.unwrap();
+        let fresh = rand_bytes::<32>();
+        s.rotate_node_key(&mk_a, &nk_a, &fresh).await.unwrap();
+        s.register_node(t, mk_a, a).await.unwrap();
+        assert_eq!(s.get_node_by_node_key(&nk_a).await, Some(id_a), "{name}");
+        assert_eq!(s.get_node_by_node_key(&fresh).await, None, "{name}");
+    }
+}
+
+// Migration 017 on a database that has rows with one node key: the oldest row stays and keeps its key.
+#[tokio::test]
+async fn the_sqlite_migration_removes_newer_rows_of_a_node_key() {
+    let path = std::env::temp_dir().join(format!("coord-dedupe-{}.db", hex::encode(rand_bytes::<8>())));
+    let _cleanup = TempDb(path.clone());
+    let pool = coord_store::create_sqlite_pool(path.to_str().unwrap()).await.unwrap();
+    let store = coord_store::SqliteStore::new(pool.clone()).await.unwrap();
+    let t = store.create_tenant(unique("dedupe"), None, None).await.unwrap().id;
+    let (mk_first, mk_single) = (rand_bytes::<32>(), rand_bytes::<32>());
+    let first = info("first", mk_first);
+    let shared = first.node_key.clone();
+    let (first_id, _, _) = store.register_node(t, mk_first, first).await.unwrap();
+    let (single_id, _, _) = store.register_node(t, mk_single, info("single", mk_single)).await.unwrap();
+
+    // Put the database back to the state before the migration, with two later rows for the key of `first`.
+    sqlx::query("DROP INDEX idx_coord_nodes_node_key_unique").execute(&pool).await.unwrap();
+    sqlx::query("DELETE FROM _sqlx_migrations WHERE version = 17").execute(&pool).await.unwrap();
+    for n in 0..2 {
+        sqlx::query("INSERT INTO coord_nodes (tenant_id, machine_key, node_key, stable_id, ipv4) VALUES (?1, ?2, ?3, ?4, ?5)")
+            .bind(t.as_uuid().to_string())
+            .bind(&rand_bytes::<32>()[..])
+            .bind(&shared)
+            .bind(unique("copy"))
+            .bind(format!("100.64.9.{n}"))
+            .execute(&pool)
+            .await
+            .unwrap();
+    }
+    let gone = rand_bytes::<32>();
+    sqlx::query("INSERT INTO coord_retired_node_keys (node_key, machine_key, retired_at) VALUES (?1, ?2, 1)")
+        .bind(&gone[..])
+        .bind(&rand_bytes::<32>()[..])
+        .execute(&pool)
+        .await
+        .unwrap();
+    drop(store);
+
+    let store = coord_store::SqliteStore::new(pool.clone()).await.unwrap();
+    let mut ids: Vec<i64> = sqlx::query_scalar("SELECT id FROM coord_nodes").fetch_all(&pool).await.unwrap();
+    ids.sort();
+    assert_eq!(ids, vec![first_id.as_i64(), single_id.as_i64()], "the later rows are gone");
+    assert_eq!(store.get_node_by_machine_key(&mk_first).await, Some(first_id));
+    assert_eq!(store.retired_node_key_holder(&shared).await, None, "the key of a live node is not retired");
+    assert!(store.retired_node_key_holder(&gone).await.is_some(), "other retired keys stay");
+    let mut copy = info("copy", rand_bytes::<32>());
+    copy.node_key = shared;
+    let machine: [u8; 32] = copy.machine_key.clone().try_into().unwrap();
+    assert!(matches!(store.register_node(t, machine, copy).await, Err(CoordError::NodeKeyTaken)), "the index is back");
 }
 
 // One test holds every retired-key scenario: the prune at its end deletes rows of the shared PostgreSQL database.

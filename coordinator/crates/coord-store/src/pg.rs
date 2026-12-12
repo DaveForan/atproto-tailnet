@@ -43,6 +43,15 @@ fn db(e: sqlx::Error) -> StorageError {
     StorageError::new(e)
 }
 
+/// Maps the error of a write that sets `coord_nodes.node_key`.
+/// The unique index on the key gives [`CoordError::NodeKeyTaken`].
+fn node_key_write(e: sqlx::Error) -> CoordError {
+    match &e {
+        sqlx::Error::Database(d) if d.constraint() == Some("idx_coord_nodes_node_key_unique") => CoordError::NodeKeyTaken,
+        _ => CoordError::Storage(db(e)),
+    }
+}
+
 pub struct PgStore {
     pool: PgPool,
     peer_tx: broadcast::Sender<PeerEvent>,
@@ -1058,7 +1067,7 @@ impl PgStore {
                 .bind(hold.as_i16())
                 .execute(&mut *tx)
                 .await
-                .map_err(db)?;
+                .map_err(node_key_write)?;
 
             if let Some(routes) = reg.advertised_routes {
                 sqlx::query("UPDATE coord_nodes SET advertised_routes = $1 WHERE id = $2")
@@ -1109,7 +1118,7 @@ impl PgStore {
             .bind(reg.hold.as_i16())
             .fetch_one(&mut *tx)
             .await
-            .map_err(db)?;
+            .map_err(node_key_write)?;
         tx.commit().await.map_err(db)?;
 
         let (id, generation) = row;
@@ -1135,7 +1144,7 @@ impl PgStore {
             .bind(&machine_key[..])
             .fetch_optional(&self.pool)
             .await
-            .map_err(db)?;
+            .map_err(node_key_write)?;
 
         if let Some((id, tenant_uuid)) = result {
             self.emit(PeerEvent::NodeUpdated {

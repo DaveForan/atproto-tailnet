@@ -7,9 +7,9 @@ use rand::Rng;
 
 use coord_core::CoordError;
 
-use crate::auth::{challenge_response_payload, is_valid_challenge_nonce, message_signing_payload};
+use crate::auth::{challenge_response_payload, is_valid_challenge_nonce, message_signing_payload, signed_payload};
 use crate::protocol::{
-    Capability, ChallengeMessage, CommitMessage, EstablishedMessage, FederationType,
+    Capability, CfpSigned, ChallengeMessage, CommitMessage, EstablishedMessage, FederationType,
     HandshakePhase, HelloMessage, RouteAnnouncement, CFP_VERSION,
     CHALLENGE_EXPIRY_DEFAULT_SECONDS, DEFAULT_KEEPALIVE_SECONDS, KEEPALIVE_RANGE,
 };
@@ -84,18 +84,34 @@ fn fail(mut state: HandshakeState, error: &str) -> (HandshakeState, String) {
     (state, error.to_string())
 }
 
-/// Verifies `message`'s detached signature by `did` over [`message_signing_payload`] for `audience_did`.
-async fn verify_signed<T: crate::protocol::CfpSigned>(
-    did: &str,
-    message: &T,
-    signature: &str,
+/// Verifies a reply from the wire, then parses it. `audience_did` is our own DID: we sent the request.
+/// # Security
+/// The signature covers the JSON as received, so it also covers members this crate does not model.
+/// The `type` member must name the expected message. A wire `aud` member is refused.
+async fn verify_reply<T: CfpSigned + serde::de::DeserializeOwned>(
+    signer_did: &str,
+    raw: &serde_json::Value,
     audience_did: &str,
     callbacks: &dyn HandshakeCallbacks,
-) -> bool {
-    let Ok(payload) = message_signing_payload(message, audience_did) else {
-        return false;
-    };
-    verify_payload(did, &payload, signature, callbacks).await
+) -> Result<T, String> {
+    if raw.get("type").and_then(serde_json::Value::as_str) != Some(T::MESSAGE_TYPE) {
+        return Err(format!("Reply is not {}", T::MESSAGE_TYPE));
+    }
+    let invalid = || format!("Invalid {} signature", T::MESSAGE_TYPE);
+    let signature = raw.get("signature").and_then(serde_json::Value::as_str).unwrap_or_default();
+    let payload = signed_payload(raw, audience_did).map_err(|_| invalid())?;
+    if !verify_payload(signer_did, &payload, signature, callbacks).await {
+        return Err(invalid());
+    }
+    serde_json::from_value(raw.clone()).map_err(|_| format!("Malformed {}", T::MESSAGE_TYPE))
+}
+
+/// The wire JSON of a typed message, with its `type` member.
+#[cfg(test)]
+fn wire_json<T: CfpSigned>(message: &T) -> serde_json::Value {
+    let mut value = serde_json::to_value(message).unwrap();
+    value["type"] = T::MESSAGE_TYPE.into();
+    value
 }
 
 /// Verifies a detached signature by `did` over a signing payload. An empty signature never verifies.
@@ -178,7 +194,8 @@ pub async fn initiate_hello(
 
 /// Handles a HELLO: verifies it, checks policy, intersects CIDRs and capabilities, and issues a challenge.
 /// Moves to ChallengeSent. The signature must cover the struct's own serialisation.
-/// For a HELLO from the wire use [`handle_received_hello`].
+/// Production code uses [`handle_received_hello`].
+#[cfg(test)]
 pub async fn handle_hello(
     state: HandshakeState,
     hello: &HelloMessage,
@@ -192,7 +209,8 @@ pub async fn handle_hello(
     handle_received_hello(state, hello, &signed, local_cidrs, local_capabilities, callbacks).await
 }
 
-/// [`handle_hello`] for a HELLO from the wire.
+/// Handles a HELLO from the wire: verifies it, checks policy, intersects CIDRs and capabilities, and issues a challenge.
+/// Moves to ChallengeSent.
 /// `signed` is [`crate::auth::signed_payload`] of the JSON that `hello` was parsed from, for audience `state.local_did`.
 pub async fn handle_received_hello(
     mut state: HandshakeState,
@@ -283,11 +301,21 @@ pub async fn handle_received_hello(
     Ok((state, message))
 }
 
-/// Handles a CHALLENGE in HelloSent: checks expiry, signs the nonce, and builds COMMIT.
-/// Moves to CommitSent.
+/// [`handle_received_challenge`] for a typed CHALLENGE. The signature must cover the struct's own serialisation.
+#[cfg(test)]
 pub async fn handle_challenge(
-    mut state: HandshakeState,
+    state: HandshakeState,
     challenge: &ChallengeMessage,
+    callbacks: &dyn HandshakeCallbacks,
+) -> Result<(HandshakeState, CommitMessage), (HandshakeState, String)> {
+    handle_received_challenge(state, &wire_json(challenge), callbacks).await
+}
+
+/// Handles a CHALLENGE in HelloSent: checks signature and expiry, signs the nonce, and builds COMMIT.
+/// `raw` is the JSON body of the reply to our HELLO. Moves to CommitSent.
+pub async fn handle_received_challenge(
+    mut state: HandshakeState,
+    raw: &serde_json::Value,
     callbacks: &dyn HandshakeCallbacks,
 ) -> Result<(HandshakeState, CommitMessage), (HandshakeState, String)> {
     if state.phase != HandshakePhase::HelloSent {
@@ -302,11 +330,12 @@ pub async fn handle_challenge(
     let Some(remote_did) = state.remote_did.clone() else {
         return Err(fail(state, "No remote DID for CHALLENGE"));
     };
+    let challenge = match verify_reply::<ChallengeMessage>(&remote_did, raw, &state.local_did, callbacks).await {
+        Ok(challenge) => challenge,
+        Err(e) => return Err(fail(state, &e)),
+    };
     if challenge.collective_did != remote_did {
         return Err(fail(state, "CHALLENGE from unexpected sender"));
-    }
-    if !verify_signed(&remote_did, challenge, &challenge.signature, &state.local_did, callbacks).await {
-        return Err(fail(state, "Invalid CHALLENGE signature"));
     }
 
     // An unparseable expiry counts as expired.
@@ -359,7 +388,8 @@ pub async fn handle_challenge(
 
 /// Handles a COMMIT in ChallengeSent: checks expiry, nonce, and signatures, then builds ESTABLISHED.
 /// The signature must cover the struct's own serialisation.
-/// For a COMMIT from the wire use [`handle_received_commit`].
+/// Production code uses [`handle_received_commit`].
+#[cfg(test)]
 pub async fn handle_commit(
     state: HandshakeState,
     commit: &CommitMessage,
@@ -371,7 +401,7 @@ pub async fn handle_commit(
     handle_received_commit(state, commit, &signed, callbacks).await
 }
 
-/// [`handle_commit`] for a COMMIT from the wire.
+/// Handles a COMMIT from the wire in ChallengeSent: checks expiry, nonce, and signatures, then builds ESTABLISHED.
 /// `signed` is [`crate::auth::signed_payload`] of the JSON that `commit` was parsed from, for audience `state.local_did`.
 pub async fn handle_received_commit(
     mut state: HandshakeState,
@@ -456,10 +486,21 @@ pub async fn handle_received_commit(
     Ok((state, message))
 }
 
-/// Handles an ESTABLISHED in CommitSent from, and signed by, the collective we committed to.
+/// [`handle_received_established`] for a typed ESTABLISHED. The signature must cover the struct's own serialisation.
+#[cfg(test)]
 pub async fn handle_established(
     state: HandshakeState,
     established: &EstablishedMessage,
+    callbacks: &dyn HandshakeCallbacks,
+) -> HandshakeState {
+    handle_received_established(state, &wire_json(established), callbacks).await
+}
+
+/// Handles an ESTABLISHED in CommitSent from, and signed by, the collective we committed to.
+/// `raw` is the JSON body of the reply to our COMMIT.
+pub async fn handle_received_established(
+    state: HandshakeState,
+    raw: &serde_json::Value,
     callbacks: &dyn HandshakeCallbacks,
 ) -> HandshakeState {
     if state.phase != HandshakePhase::CommitSent {
@@ -468,14 +509,15 @@ pub async fn handle_established(
     let Some(remote_did) = state.remote_did.clone() else {
         return fail(state, "No remote DID for ESTABLISHED").0;
     };
+    let established = match verify_reply::<EstablishedMessage>(&remote_did, raw, &state.local_did, callbacks).await {
+        Ok(established) => established,
+        Err(e) => return fail(state, &e).0,
+    };
     if established.collective_did != remote_did {
         return fail(state, "ESTABLISHED from unexpected sender").0;
     }
     if established.session_id.is_empty() {
         return fail(state, "ESTABLISHED without session id").0;
-    }
-    if !verify_signed(&remote_did, established, &established.signature, &state.local_did, callbacks).await {
-        return fail(state, "Invalid ESTABLISHED signature").0;
     }
 
     let mut state = state;
@@ -982,5 +1024,116 @@ mod tests {
             .await
             .unwrap_err();
         assert!(err.1.contains("Invalid HELLO signature"), "{}", err.1);
+    }
+
+    /// A CHALLENGE and an ESTABLISHED from beta for alpha, as wire JSON, with alpha's state before each.
+    async fn replies() -> (RealCallbacks, HandshakeState, serde_json::Value, HandshakeState, serde_json::Value) {
+        let alpha = RealCallbacks::new("did:web:alpha", vec![]);
+        let beta = RealCallbacks::new("did:web:beta", vec![]);
+        let (hello_sent, hello) = initiate_hello(
+            create_handshake("did:web:alpha"),
+            "did:web:beta",
+            FederationType::Peer,
+            vec![],
+            vec![],
+            &alpha,
+        )
+        .await
+        .unwrap();
+        let (b_state, challenge) =
+            handle_hello(create_handshake("did:web:beta"), &hello, &[], &[], &beta).await.unwrap();
+        let challenge = wire_json(&challenge);
+        let (commit_sent, commit) =
+            handle_received_challenge(hello_sent.clone(), &challenge, &alpha).await.unwrap();
+        let (_, established) = handle_commit(b_state, &commit, &beta).await.unwrap();
+        (alpha, hello_sent, challenge, commit_sent, wire_json(&established))
+    }
+
+    /// Signs wire JSON as `signer` for `audience`.
+    async fn resign(signer: &RealCallbacks, mut raw: serde_json::Value, audience: &str) -> serde_json::Value {
+        raw["signature"] = signer.sign(&signed_payload(&raw, audience).unwrap()).await.unwrap().into();
+        raw
+    }
+
+    #[tokio::test]
+    async fn received_replies_verify_over_the_received_json() {
+        let (alpha, hello_sent, challenge, commit_sent, established) = replies().await;
+        let beta = RealCallbacks::new("did:web:beta", vec![]);
+
+        let state = handle_received_established(commit_sent.clone(), &established, &alpha).await;
+        assert_eq!(state.phase, HandshakePhase::Established);
+        assert_eq!(state.session_id.as_deref(), established["sessionId"].as_str());
+
+        // A signed member that this crate does not model is part of the signed bytes.
+        let mut extended = challenge.clone();
+        extended["futureMember"] = serde_json::json!({ "a": 1 });
+        let extended = resign(&beta, extended, "did:web:alpha").await;
+        handle_received_challenge(hello_sent.clone(), &extended, &alpha).await.unwrap();
+        let mut extended = established.clone();
+        extended["futureMember"] = true.into();
+        let extended = resign(&beta, extended, "did:web:alpha").await;
+        let state = handle_received_established(commit_sent, &extended, &alpha).await;
+        assert_eq!(state.phase, HandshakePhase::Established);
+    }
+
+    #[tokio::test]
+    async fn received_replies_refuse_an_appended_member() {
+        let (alpha, hello_sent, mut challenge, commit_sent, mut established) = replies().await;
+
+        challenge["futureMember"] = true.into();
+        let err = handle_received_challenge(hello_sent.clone(), &challenge, &alpha).await.unwrap_err();
+        assert_eq!(err.1, "Invalid CHALLENGE signature");
+
+        established["futureMember"] = true.into();
+        let state = handle_received_established(commit_sent.clone(), &established, &alpha).await;
+        assert_eq!(state.error.as_deref(), Some("Invalid ESTABLISHED signature"));
+
+        // Security: a wire `aud` is refused even when it names the right audience.
+        let (_, _, mut challenge, _, mut established) = replies().await;
+        challenge["aud"] = "did:web:alpha".into();
+        let err = handle_received_challenge(hello_sent, &challenge, &alpha).await.unwrap_err();
+        assert_eq!(err.1, "Invalid CHALLENGE signature");
+        established["aud"] = "did:web:alpha".into();
+        let state = handle_received_established(commit_sent, &established, &alpha).await;
+        assert_eq!(state.error.as_deref(), Some("Invalid ESTABLISHED signature"));
+    }
+
+    #[tokio::test]
+    async fn received_replies_refuse_a_wrong_type() {
+        let (alpha, hello_sent, challenge, commit_sent, established) = replies().await;
+        let beta = RealCallbacks::new("did:web:beta", vec![]);
+
+        for wrong in [serde_json::json!("ESTABLISHED"), serde_json::Value::Null] {
+            let mut retyped = challenge.clone();
+            retyped["type"] = wrong;
+            let retyped = resign(&beta, retyped, "did:web:alpha").await;
+            let err = handle_received_challenge(hello_sent.clone(), &retyped, &alpha).await.unwrap_err();
+            assert_eq!(err.1, "Reply is not CHALLENGE");
+        }
+        let mut untyped = challenge.clone();
+        untyped.as_object_mut().unwrap().remove("type");
+        let untyped = resign(&beta, untyped, "did:web:alpha").await;
+        let err = handle_received_challenge(hello_sent, &untyped, &alpha).await.unwrap_err();
+        assert_eq!(err.1, "Reply is not CHALLENGE");
+
+        let mut retyped = established.clone();
+        retyped["type"] = "CHALLENGE".into();
+        let retyped = resign(&beta, retyped, "did:web:alpha").await;
+        let state = handle_received_established(commit_sent, &retyped, &alpha).await;
+        assert_eq!(state.error.as_deref(), Some("Reply is not ESTABLISHED"));
+    }
+
+    #[tokio::test]
+    async fn received_replies_refuse_another_audience() {
+        let (alpha, hello_sent, challenge, commit_sent, established) = replies().await;
+        let beta = RealCallbacks::new("did:web:beta", vec![]);
+
+        let other = resign(&beta, challenge, "did:web:mallory").await;
+        let err = handle_received_challenge(hello_sent, &other, &alpha).await.unwrap_err();
+        assert_eq!(err.1, "Invalid CHALLENGE signature");
+
+        let other = resign(&beta, established, "did:web:mallory").await;
+        let state = handle_received_established(commit_sent, &other, &alpha).await;
+        assert_eq!(state.error.as_deref(), Some("Invalid ESTABLISHED signature"));
     }
 }

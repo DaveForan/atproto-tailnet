@@ -136,6 +136,11 @@ These gaps from the first report are closed too:
   key that a removed or rotated machine held (`coord_retired_node_keys`,
   written by database triggers), and registration refuses that key from
   another machine. Rows older than 400 days are removed.
+- The store refuses a second row with the same node key (a unique index,
+  coordinator migrations 020 for PostgreSQL and 017 for SQLite). The migration
+  removes duplicate rows and keeps the oldest machine of each key.
+- The Rust handshake verifies a signed reply (CHALLENGE, ESTABLISHED) over the
+  JSON as received, for our own DID as the audience, and then parses it.
 - Old collective key forms are refused unless the operator marks one start
   for the upgrade (`COLLECTIVE_KEY_UPGRADE=1`).
 - A device-mode service can require a client certificate
@@ -144,11 +149,6 @@ These gaps from the first report are closed too:
 
 ## Accepted risks
 
-- **No unique database index on node keys.** A migration could fail on data
-  that exists. The registration checks (a live key, and a retired key) and
-  "oldest machine wins" on lookup do the work. Two registrations at the same
-  instant could both pass only for a key that no machine ever held, and no
-  peer knows such a key.
 - **The relay database role** can still write its own DERP region and send
   notifications. The relay registers itself; this is inherent in ADR-0027.
 - **Gateway endpoint offers** (region, address) are not validated against the

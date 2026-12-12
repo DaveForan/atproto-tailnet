@@ -19,6 +19,8 @@ pub const RECIPIENT_HEADER: &str = "CFP-Recipient";
 #[derive(Debug, Clone)]
 pub struct SendResult {
     pub ok: bool,
+    /// The reply body as received, not verified. Pass it to `handshake::handle_received_challenge`
+    /// or `handshake::handle_received_established`, which verify the signature over this JSON.
     pub response: Option<serde_json::Value>,
     pub error: Option<String>,
 }
