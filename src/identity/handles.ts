@@ -3,10 +3,12 @@
  * AT Proto handle <-> DID resolution and account-DID normalisation from public sources only.
  */
 
-import { resolveTxt } from "node:dns/promises";
+import { Resolver, resolveTxt } from "node:dns/promises";
 import { eq } from "drizzle-orm";
+import { config } from "../config.js";
 import { db } from "../db/index.js";
 import { users } from "../db/schema.js";
+import { logger } from "../logger.js";
 import { fetchDidDocument, guardedRequest, resolvesToPublicAddresses } from "./resolver.js";
 
 /** Syntactic AT Proto handle check, applied before any DNS/HTTP lookup. */
@@ -72,54 +74,81 @@ export async function lookupVerifiedHandle(did: string): Promise<string | null> 
   return back && normalizeAccountDid(back) === normalizeAccountDid(did) ? candidate : null;
 }
 
-/** Resolve an AT Proto handle to its DID: DNS TXT, then HTTPS .well-known, then the Bluesky public API. */
-export async function resolveHandleToDid(handle: string): Promise<string | null> {
-  const cleanHandle = handle.replace(/^@/, "");
+let txtLookup: ((name: string) => Promise<string[][]>) | undefined;
 
-  if (!HANDLE_RE.test(cleanHandle)) {
+/** TXT lookups go to the validating resolver when one is set, so a forged answer for a signed zone fails. */
+function lookupTxt(name: string): Promise<string[][]> {
+  if (!txtLookup) {
+    if (config.handleDnsServers.length === 0) {
+      txtLookup = resolveTxt;
+    } else {
+      const resolver = new Resolver({ timeout: RESOLVE_TIMEOUT_MS, tries: 2 });
+      resolver.setServers(config.handleDnsServers);
+      txtLookup = (n) => resolver.resolveTxt(n);
+    }
+  }
+  return txtLookup(name);
+}
+
+async function didFromDns(handle: string): Promise<string | null> {
+  try {
+    const records = await lookupTxt(`_atproto.${handle}`);
+    const didRecord = records.map((chunks) => chunks.join("")).find((r) => r.startsWith("did="));
+    const did = didRecord?.slice(4).trim();
+    return did?.startsWith("did:") ? did : null;
+  } catch {
     return null;
   }
+}
 
-  try {
-    const records = await resolveTxt(`_atproto.${cleanHandle}`);
-    const didRecord = records.flat().find((r) => r.startsWith("did="));
-    if (didRecord) {
-      const did = didRecord.slice(4).trim();
-      if (did.startsWith("did:")) return did;
-    }
-  } catch {
-    // fall through to HTTPS
-  }
-
+async function didFromWellKnown(handle: string): Promise<string | null> {
   // The handle is user input: fetch only public addresses (SSRF).
   // guardedRequest repeats the check at connect time against DNS rebinding.
   try {
-    if (await resolvesToPublicAddresses(cleanHandle)) {
-      const res = await guardedRequest(`https://${cleanHandle}/.well-known/atproto-did`, {
-        timeoutMs: RESOLVE_TIMEOUT_MS,
-        maxBytes: 2048,
-      });
-      if (res.ok) {
-        const did = res.text.slice(0, 2048).trim();
-        if (did.startsWith("did:")) return did;
-      }
-    }
+    if (!(await resolvesToPublicAddresses(handle))) return null;
+    const res = await guardedRequest(`https://${handle}/.well-known/atproto-did`, {
+      timeoutMs: RESOLVE_TIMEOUT_MS,
+      maxBytes: 2048,
+    });
+    if (!res.ok) return null;
+    const did = res.text.slice(0, 2048).trim();
+    return did.startsWith("did:") ? did : null;
   } catch {
-    // fall through
+    return null;
   }
+}
 
+async function didFromBluesky(handle: string): Promise<string | null> {
   try {
     const res = await fetch(
-      `https://public.api.bsky.app/xrpc/com.atproto.identity.resolveHandle?handle=${encodeURIComponent(cleanHandle)}`,
+      `https://public.api.bsky.app/xrpc/com.atproto.identity.resolveHandle?handle=${encodeURIComponent(handle)}`,
       { signal: AbortSignal.timeout(RESOLVE_TIMEOUT_MS), redirect: "error" },
     );
-    if (res.ok) {
-      const data = (await res.json()) as { did?: unknown };
-      if (typeof data.did === "string" && data.did.startsWith("did:")) return data.did;
-    }
+    if (!res.ok) return null;
+    const data = (await res.json()) as { did?: unknown };
+    return typeof data.did === "string" && data.did.startsWith("did:") ? data.did : null;
   } catch {
-    // fall through
+    return null;
   }
+}
 
+/**
+ * Resolve an AT Proto handle to its DID: DNS TXT, then HTTPS .well-known, then the Bluesky public API.
+ * Security: a DNS answer counts only when a TLS path gives the same DID.
+ * DNSSEC protects signed zones only, and most handle domains are not signed.
+ */
+export async function resolveHandleToDid(handle: string): Promise<string | null> {
+  const cleanHandle = handle.replace(/^@/, "");
+  if (!HANDLE_RE.test(cleanHandle)) return null;
+
+  const fromDns = await didFromDns(cleanHandle);
+  if (!fromDns) return (await didFromWellKnown(cleanHandle)) ?? (await didFromBluesky(cleanHandle));
+
+  const want = normalizeAccountDid(fromDns);
+  for (const confirm of [didFromBluesky, didFromWellKnown]) {
+    const other = await confirm(cleanHandle);
+    if (other && normalizeAccountDid(other) === want) return fromDns;
+  }
+  logger.warn({ handle: cleanHandle }, "handle DNS answer not confirmed over TLS; refused");
   return null;
 }

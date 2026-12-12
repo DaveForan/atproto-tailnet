@@ -69,7 +69,10 @@ describe("fetchDidDocument", () => {
 
 describe("lookupVerifiedHandle uses the shared fetch", () => {
   it("reads a did:plc handle from the PLC directory", async () => {
-    const fetchMock = vi.fn().mockResolvedValue({ ok: true, json: async () => plcDoc });
+    const fetchMock = vi.fn(async (url: string, _init: RequestInit & { headers: Record<string, string> }) => ({
+      ok: true,
+      json: async () => (url.includes("resolveHandle") ? { did: PLC_DID } : plcDoc),
+    }));
     vi.stubGlobal("fetch", fetchMock);
     dnsMock.resolveTxt.mockResolvedValue([[`did=${PLC_DID}`]]);
 

@@ -193,6 +193,18 @@ services:
       - gateway_certs:/certs
 
   # ---------- TypeScript service ------------------------------------------
+  # Validating DNS resolver for handle TXT lookups. Only the app can reach it.
+  resolver:
+    build:
+      context: deploy/resolver
+    restart: unless-stopped
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    read_only: true
+    networks:
+      dns:
+        ipv4_address: 10.250.252.2
+
   app:
     build:
       context: .
@@ -209,6 +221,8 @@ services:
         condition: service_healthy
       coordinator:
         condition: service_healthy
+      resolver:
+        condition: service_started
     environment:
       DATABASE_URL: postgresql://${POSTGRES_USER:-atproto_tailnet}:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set}@postgres:5432/${POSTGRES_DB:-atproto_tailnet}
       SESSION_SECRET: ${SESSION_SECRET:?SESSION_SECRET must be set}
@@ -233,6 +247,7 @@ services:
       # The coordinator is the control plane. Both values are required.
       COORDINATOR_URL: http://coordinator:9443
       COORDINATOR_API_KEY: ${COORDINATOR_API_KEY:?COORDINATOR_API_KEY must be set}
+      HANDLE_DNS_SERVERS: 10.250.252.2:5353
     expose:
       - "3000"
     healthcheck:
@@ -247,6 +262,8 @@ services:
       # Fixed address so it can never take Caddy's (10.250.250.2)
       caddy_admin:
         ipv4_address: 10.250.250.3
+      dns:
+        ipv4_address: 10.250.252.3
 
   # ---------- PostgreSQL --------------------------------------------------
   postgres:
@@ -345,3 +362,9 @@ networks:
     ipam:
       config:
         - subnet: 10.250.250.0/29
+  # The resolver and the app only. The resolver needs egress for recursion.
+  dns:
+    driver: bridge
+    ipam:
+      config:
+        - subnet: 10.250.252.0/29

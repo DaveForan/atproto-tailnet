@@ -24,6 +24,11 @@ const configSchema = z.object({
    * When empty, devices use their own resolvers through the client forwarder.
    */
   tailnetDnsUpstream: z.array(z.union([z.ipv4(), z.ipv6()])).max(4).default([]),
+  /** Validating resolvers for handle TXT lookups (`ip` or `ip:port`). Empty: the system resolver. */
+  handleDnsServers: z
+    .array(z.union([z.string().regex(/^(\d{1,3}\.){3}\d{1,3}(:\d{1,5})?$/), z.ipv6()]))
+    .max(4)
+    .default([]),
   controlDomain: z
     .string()
     .regex(/^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$/i, "CONTROL_DOMAIN must be a hostname")
@@ -81,6 +86,7 @@ export const config = configSchema.parse({
   baseDomain: process.env.BASE_DOMAIN,
   controlDomain: process.env.CONTROL_DOMAIN || undefined,
   tailnetDnsUpstream: (process.env.TAILNET_DNS_UPSTREAM ?? "").split(",").map((s) => s.trim()).filter(Boolean),
+  handleDnsServers: (process.env.HANDLE_DNS_SERVERS ?? "").split(",").map((s) => s.trim()).filter(Boolean),
   caddyAdminUrl: process.env.CADDY_ADMIN_URL === "off" ? undefined : process.env.CADDY_ADMIN_URL,
   caddyEnabled: process.env.CADDY_ADMIN_URL !== "off",
   tenantPublicPort: process.env.TENANT_PUBLIC_PORT || undefined,

@@ -288,7 +288,7 @@ operatorRouter.post("/api/operator/tailnet-creators", async (req, res) => {
     handle = handleIn!.replace(/^@/, "");
     const resolved = await resolveHandleToDid(handle);
     if (!resolved) {
-      res.status(404).json({ error: `Could not resolve handle: ${handle}` });
+      res.status(404).json({ error: `Could not resolve handle: ${handle}. Use the DID instead.` });
       return;
     }
     did = normalizeAccountDid(resolved);

@@ -5,6 +5,7 @@
 import { NodeOAuthClient } from "@atproto/oauth-client-node";
 import { safeFetchWrap } from "@atproto-labs/fetch-node";
 import type {
+  NodeOAuthClientOptions,
   NodeSavedState,
   NodeSavedSession,
 } from "@atproto/oauth-client-node";
@@ -14,6 +15,7 @@ import { eq, lt } from "drizzle-orm";
 import { config, isLoopbackDeployment } from "../config.js";
 import { db } from "../db/index.js";
 import { oauthStates, oauthSessions } from "../db/schema.js";
+import { ACCOUNT_DID_RE, resolveHandleToDid } from "../identity/handles.js";
 import { isPublicAddress } from "../identity/resolver.js";
 
 /**
@@ -124,6 +126,14 @@ export function createOAuthFetch(loopback: boolean, base: OAuthFetch = globalThi
 
 let clientInstance: NodeOAuthClient | null = null;
 
+/** Sign-in resolves handles on the same checked path as invitations. */
+const handleResolver: NodeOAuthClientOptions["handleResolver"] = {
+  resolve: async (handle) => {
+    const did = await resolveHandleToDid(handle);
+    return did && ACCOUNT_DID_RE.test(did) ? (did as `did:plc:${string}` | `did:web:${string}`) : null;
+  },
+};
+
 /**
  * The singleton OAuth client: a loopback client_id in local development,
  * private_key_jwt with ATPROTO_PRIVATE_KEY otherwise.
@@ -157,6 +167,7 @@ export async function getOAuthClient(): Promise<NodeOAuthClient> {
       },
       stateStore: dbStateStore,
       sessionStore: dbSessionStore,
+      handleResolver,
       fetch,
     });
   } else {
@@ -183,6 +194,7 @@ export async function getOAuthClient(): Promise<NodeOAuthClient> {
       keyset: [privateKey],
       stateStore: dbStateStore,
       sessionStore: dbSessionStore,
+      handleResolver,
       fetch,
     });
   }

@@ -11,7 +11,7 @@ Tailscale-as-a-service where users authenticate with their AT Protocol (Bluesky)
 - **Auth**: AT Protocol OAuth via `@atproto/oauth-client-node`, identity scope only (`atproto`); no account tokens are kept
 - **Reverse proxy**: Caddy with admin API for dynamic subdomain routing
 - **Security model**: Composable role-based permissions, device approval, lockdown
-- **ADRs**: `docs/adr/` — design decision records (0001-0041; see docs/adr/INDEX.md)
+- **ADRs**: `docs/adr/` — design decision records (0001-0042; see docs/adr/INDEX.md)
 
 ## Deployment
 
@@ -73,7 +73,7 @@ docker compose -f docker-compose.coordinator.yml up -d
 - Session cookie: `sessionCookieName()` — `__Host-tailnet-session` over HTTPS (host-only, so no subdomain can set or replace it), `sameSite: "lax"`, httpOnly, 7 days. `enforceSessionLifetime` (`auth/session.ts`, mounted after the session middleware) ends sessions 7 days after `createdAt` or 24 h after `lastSeenAt` (written at most every 5 min) — connect-pg-simple's TTL touch alone never expires a busy session; sessions without `createdAt` end
 - Routing is case-sensitive: `app.set("case sensitive routing", true)` and every router is `Router({ caseSensitive: true })` (a test scans `src/`); path-prefix middlewares (`csrfProtection` in `auth/middleware.ts`, `enforceDeviceEnrollment`, `enforceAgentScope`) compare lowercased paths. Security headers (incl. HSTS on non-loopback https) come from `security-headers.ts`
 - AT Proto handle validation: `HANDLE_RE` regex rejects non-handle input before any HTTP/DNS resolution
-- Handle resolution (`identity/handles.ts`: `resolveHandleToDid`, `lookupVerifiedHandle`, `normalizeAccountDid`): DNS TXT → HTTP .well-known → Bluesky public API
+- Handle resolution (`identity/handles.ts`: `resolveHandleToDid`, `lookupVerifiedHandle`, `normalizeAccountDid`, ADR-0042): DNS TXT → HTTP .well-known → Bluesky public API. A DNS answer counts only when the Bluesky API or .well-known gives the same DID (forged DNS; most handle zones are unsigned) — never return a DNS-only DID. TXT lookups go to `HANDLE_DNS_SERVERS` (compose: the `resolver` service, Unbound with DNSSEC validation, `deploy/resolver/`; Alpine ≥ 3.22 for the KSK-2024 root anchor). The OAuth client uses the same resolver (`handleResolver` in `auth/atproto.ts`)
 - Auth state/session stores are DB-backed (`oauth_states`, `oauth_sessions` tables via Drizzle upsert)
 - Express sessions stored in PostgreSQL via `connect-pg-simple`
 - Rate limiting (`express-rate-limit`): auth + `.well-known` routes 10 req/min per address; API routes 300 req/min per signed-in user (keyed by user id) and 60 req/min per address for callers without a dashboard session (anonymous, agent tokens). One dashboard page costs about ten requests
@@ -244,7 +244,7 @@ src/
     dashboard.ts           — HTML shell serving React SPA bundles (dashboard + join page)
     helpers.ts             — param(), getTenantForUser, permission checks, login URL helpers; re-exports auth/middleware.ts
     guard.ts               — tenantGuard() / tenantCtx(): the shared tenant guard middleware
-docs/adr/                  — Architecture Decision Records (0001-0041)
+docs/adr/                  — Architecture Decision Records (0001-0042)
 BUILD_PLAN.md              — Phased build tracker
 coordinator/               — Rust mesh coordinator workspace
   crates/

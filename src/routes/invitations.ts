@@ -99,7 +99,7 @@ invitationsRouter.post(
       if (!did) {
         res
           .status(404)
-          .json({ error: `Could not resolve handle: ${cleanHandle}` });
+          .json({ error: `Could not resolve handle: ${cleanHandle}. Invite by DID instead.` });
         return;
       }
     }
