@@ -19,6 +19,7 @@ import {
 import { tenantGuard, tenantCtx } from "./guard.js";
 import { logAudit } from "../audit/log.js";
 import { httpsServiceDomain, httpsServicesAvailable } from "../orchestrator/gateway.js";
+import { getCoordinatorClient } from "../orchestrator/control-client.js";
 import { notify, notifyUser } from "../notifications/service.js";
 import { listTenantDevices, listUserDevices } from "../access/devices.js";
 import { syncTenantAccess } from "../access/sync.js";
@@ -281,6 +282,8 @@ boardsRouter.get("/api/tenants/:tenantId/boards/mine", requireAuth, tenantGuard(
     httpsServices: await httpsServicesAvailable(),
     // Web services are `<name>.<serviceDomain>`, never under baseDomain (ADR-0038)
     serviceDomain: await httpsServiceDomain(),
+    // A web application accepts identity headers only from this address
+    gatewayAddress: posts.some((p) => p.web) ? await getCoordinatorClient(result.tenant).gatewayAddress().catch(() => null) : null,
     posts: posts.map((p) => ({
       ...p,
       device: deviceById.get(p.nodeId) ?? null,

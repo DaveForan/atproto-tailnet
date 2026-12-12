@@ -1,14 +1,15 @@
 /**
  * Outbound webhooks: https to public addresses only, checked again at connect time.
- * No redirects. 5 s timeout. `WEBHOOK_ALLOW_PRIVATE=true` removes the address and https rules.
+ * No redirects. 5 s timeout. Port 443 only. `WEBHOOK_ALLOW_PRIVATE=true` removes the address, https and port rules.
  */
 
-import { createHmac } from "node:crypto";
+import { createHmac, randomUUID } from "node:crypto";
 import type dns from "node:dns";
 import http from "node:http";
 import https from "node:https";
 import net from "node:net";
-import { guardedLookup, isPublicAddress, resolvesToPublicAddresses } from "../identity/resolver.js";
+import { guardedAgent, guardedLookup, isPublicAddress, outboundErrorText, resolvesToPublicAddresses } from "../identity/resolver.js";
+import { logger } from "../logger.js";
 
 /** Delivery timeout for connect plus response headers. */
 export const WEBHOOK_TIMEOUT_MS = 5_000;
@@ -17,6 +18,8 @@ export const EVENT_HEADER = "X-Atproto-Tailnet-Event";
 export const SIGNATURE_HEADER = "X-Atproto-Tailnet-Signature";
 /** Delivery time in Unix seconds. It is signed so that receivers can refuse replays. */
 export const TIMESTAMP_HEADER = "X-Atproto-Tailnet-Timestamp";
+/** Unique id of one delivery. The body repeats it as `delivery_id`, which the signature covers. */
+export const DELIVERY_HEADER = "X-Atproto-Tailnet-Delivery";
 
 export interface WebhookPayload {
   type: string;
@@ -52,6 +55,8 @@ export function checkWebhookUrlSyntax(
   }
   if (url.username || url.password) return { error: "Webhook URL must not contain credentials" };
   if (!url.hostname) return { error: "Webhook URL has no host" };
+  // Other ports make the test endpoint a port scanner. `URL` drops the default port.
+  if (!allowPrivate && url.port) return { error: "Webhook URL must use port 443" };
   return { url };
 }
 
@@ -84,6 +89,7 @@ export function buildWebhookHeaders(
   type: string,
   secret: string | null | undefined,
   timestamp: string = String(Math.floor(Date.now() / 1000)),
+  deliveryId?: string,
 ): Record<string, string> {
   const headers: Record<string, string> = {
     "Content-Type": "application/json",
@@ -91,6 +97,7 @@ export function buildWebhookHeaders(
     [EVENT_HEADER]: type,
     [TIMESTAMP_HEADER]: timestamp,
   };
+  if (deliveryId) headers[DELIVERY_HEADER] = deliveryId;
   if (secret) headers[SIGNATURE_HEADER] = signWebhookBody(rawBody, secret, timestamp);
   return headers;
 }
@@ -117,6 +124,8 @@ export const nodeTransport: WebhookTransport = (url, headers, body, opts) =>
       {
         method: "POST",
         headers: { ...headers, "Content-Length": Buffer.byteLength(body).toString() },
+        // Without private targets the URL is https, so the https agent fits.
+        agent: opts.allowPrivate ? undefined : guardedAgent,
         lookup: opts.allowPrivate ? undefined : (guardedLookup as unknown as typeof dns.lookup),
         signal: AbortSignal.timeout(opts.timeoutMs),
         timeout: opts.timeoutMs,
@@ -130,6 +139,17 @@ export const nodeTransport: WebhookTransport = (url, headers, body, opts) =>
     req.on("error", reject);
     req.end(body);
   });
+
+/**
+ * Coarse reason for a failed delivery. The caller chooses the URL, so the raw
+ * Node error text would describe hosts and ports that the caller cannot reach.
+ */
+export function webhookErrorText(err: unknown): string {
+  const code = String((err as { code?: unknown } | null)?.code ?? "");
+  if (/CERT|TLS|SSL|SELF_SIGNED|UNABLE_TO_VERIFY|ALTNAME/.test(code)) return "TLS error";
+  const text = outboundErrorText(err);
+  return text === "address not allowed" ? "refused by policy" : text;
+}
 
 /**
  * Delivers one webhook. It never throws; the result reports failures.
@@ -148,8 +168,9 @@ export async function deliverWebhook(
   try {
     const invalid = await validateWebhookUrl(rawUrl, opts);
     if (invalid) return { ok: false, error: invalid };
-    const body = JSON.stringify(payload);
-    const headers = buildWebhookHeaders(body, payload.type, secret);
+    const deliveryId = randomUUID();
+    const body = JSON.stringify({ ...payload, delivery_id: deliveryId });
+    const headers = buildWebhookHeaders(body, payload.type, secret, undefined, deliveryId);
     const { status } = await (opts.transport ?? nodeTransport)(new URL(rawUrl), headers, body, {
       allowPrivate: opts.allowPrivate,
       timeoutMs: WEBHOOK_TIMEOUT_MS,
@@ -157,6 +178,7 @@ export async function deliverWebhook(
     const ok = status >= 200 && status < 300;
     return ok ? { ok, status } : { ok, status, error: `Webhook responded with HTTP ${status}` };
   } catch (err) {
-    return { ok: false, error: err instanceof Error ? err.message : "Webhook delivery failed" };
+    logger.debug({ err }, "webhook delivery failed");
+    return { ok: false, error: `Webhook delivery failed: ${webhookErrorText(err)}` };
   }
 }

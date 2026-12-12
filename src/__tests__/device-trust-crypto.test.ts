@@ -1,6 +1,6 @@
 /** Device trust cryptography (ADR-0035). */
 import { describe, it, expect } from "vitest";
-import { generateKeyPairSync, sign, webcrypto } from "node:crypto";
+import { createHash, generateKeyPairSync, sign, webcrypto } from "node:crypto";
 import {
   parseDevicePublicKey,
   verifyDeviceSignature,
@@ -8,6 +8,7 @@ import {
   challengeUsable,
   generateRecoveryCodes,
   hashRecoveryCode,
+  recoveryCodeHashes,
   normalizeRecoveryCode,
   codesEqual,
   cleanDeviceName,
@@ -78,10 +79,21 @@ describe("recovery and pairing codes", () => {
   it("recovery codes are distinct and hash the same however they are typed", () => {
     const codes = generateRecoveryCodes();
     expect(new Set(codes).size).toBe(8);
-    expect(codes[0]).toMatch(/^[A-Z2-9]{5}-[A-Z2-9]{5}$/);
+    // 20 characters of a 31-letter alphabet: more than 80 bits
+    expect(codes[0]).toMatch(/^[A-Z2-9]{5}(-[A-Z2-9]{5}){3}$/);
     expect(hashRecoveryCode(codes[0])).toBe(hashRecoveryCode(` ${codes[0].toLowerCase().replace("-", " ")} `));
     expect(hashRecoveryCode(codes[0])).not.toBe(hashRecoveryCode(codes[1]));
     expect(normalizeRecoveryCode("ab-cd 12")).toBe("ABCD12");
+  });
+  it("the stored hash is keyed: the same code under another secret has another hash", () => {
+    const plain = createHash("sha256").update("ABCDEFGHJK").digest("hex");
+    expect(hashRecoveryCode("ABCDE-FGHJK", "secret-a")).toMatch(/^[0-9a-f]{64}$/);
+    expect(hashRecoveryCode("ABCDE-FGHJK", "secret-a")).not.toBe(hashRecoveryCode("ABCDE-FGHJK", "secret-b"));
+    expect(hashRecoveryCode("ABCDE-FGHJK", "secret-a")).not.toBe(plain);
+  });
+  it("a code made before the keyed hash still matches its plain SHA-256 row", () => {
+    const plain = createHash("sha256").update("ABCDEFGHJK").digest("hex");
+    expect(recoveryCodeHashes("abcde fghjk", "secret-a")).toEqual([hashRecoveryCode("ABCDE-FGHJK", "secret-a"), plain]);
   });
   it("pairing codes compare in constant time and ignore case", () => {
     const code = generatePairingCode();

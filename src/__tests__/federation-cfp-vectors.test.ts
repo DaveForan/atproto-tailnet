@@ -1,6 +1,6 @@
 /**
  * Cross-implementation CFP signing vectors. The same fixture is checked by the
- * Rust coordinator (coordinator/crates/coord-federation/tests/cfp_vectors.rs),
+ * Rust coordinator (coordinator/crates/coord-federation/src/cfp_vectors.rs),
  * so a message signed by either implementation verifies in the other.
  */
 import { describe, it, expect } from "vitest";
@@ -17,7 +17,7 @@ interface Vectors {
   jwsProtectedHeader: string;
   key: { seedHex: string; publicKeyHex: string; publicKeyJwk: crypto.JsonWebKey; did: string };
   jcs: Array<{ name: string; inputJson: string; canonical: string }>;
-  messages: Array<{ name: string; message: Record<string, unknown>; signingPayload: string; signature: string }>;
+  messages: Array<{ name: string; audience: string; message: Record<string, unknown>; signingPayload: string; signature: string }>;
   payloads: Array<{ name: string; payload: string; signature: string }>;
 }
 
@@ -34,6 +34,8 @@ const privateKey = crypto.createPrivateKey({
 const publicKey = crypto.createPublicKey({ key: v.key.publicKeyJwk, format: "jwk" });
 const resolver: PublicKeyResolver = { resolve: async (did) => (did === v.key.did ? publicKey : null) };
 
+const OTHER_AUDIENCE = "did:web:gamma.example:collective:gamma";
+
 describe("CFP cross-implementation vectors", () => {
   it("uses the fixture key", () => {
     expect(Buffer.from(v.key.publicKeyJwk.x as string, "base64url").toString("hex")).toBe(v.key.publicKeyHex);
@@ -49,14 +51,17 @@ describe("CFP cross-implementation vectors", () => {
 
   for (const m of v.messages) {
     it(`message ${m.name}: payload, signature and verification match`, async () => {
-      expect(signedPayload(m.message)).toBe(m.signingPayload);
+      expect(signedPayload(m.message, m.audience)).toBe(m.signingPayload);
       expect(m.message.signature).toBe(m.signature);
       // Ed25519 is deterministic: we produce exactly the fixture signature.
       expect(signDetached(privateKey, m.signingPayload)).toBe(m.signature);
-      expect(await verifyMessage(resolver, v.key.did, m.message)).toBe(true);
+      expect(await verifyMessage(resolver, v.key.did, m.message, m.audience)).toBe(true);
       const reordered = Object.fromEntries(Object.entries(m.message).reverse());
-      expect(await verifyMessage(resolver, v.key.did, reordered)).toBe(true);
-      expect(await verifyMessage(resolver, v.key.did, { ...m.message, timestamp: "2026-11-19T12:00:01.000Z" })).toBe(false);
+      expect(await verifyMessage(resolver, v.key.did, reordered, m.audience)).toBe(true);
+      expect(
+        await verifyMessage(resolver, v.key.did, { ...m.message, timestamp: "2026-11-19T12:00:01.000Z" }, m.audience),
+      ).toBe(false);
+      expect(await verifyMessage(resolver, v.key.did, m.message, OTHER_AUDIENCE)).toBe(false);
     });
   }
 

@@ -323,6 +323,20 @@
       "when": 1794633618003,
       "tag": "0045_remove_headscale_mode",
       "breakpoints": true
+    },
+    {
+      "idx": 46,
+      "version": "7",
+      "when": 1797100000000,
+      "tag": "0046_unique_verified_handles",
+      "breakpoints": true
+    },
+    {
+      "idx": 47,
+      "version": "7",
+      "when": 1797100001000,
+      "tag": "0047_service_auth_jti_per_issuer",
+      "breakpoints": true
     }
   ]
 }

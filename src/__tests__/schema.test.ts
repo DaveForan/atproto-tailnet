@@ -114,3 +114,17 @@ describe("legacy schema", () => {
     expect("role" in (schema.memberships as object)).toBe(false);
   });
 });
+
+describe("service_auth_jti_cache", () => {
+  it("is keyed on issuer and jti, so one issuer cannot use up another issuer's token ids", async () => {
+    const { getTableConfig } = await import("drizzle-orm/pg-core");
+    const { serviceAuthJtiCache } = await import("../db/schema.js");
+    const { primaryKeys, columns } = getTableConfig(serviceAuthJtiCache);
+    expect(primaryKeys.map((pk) => pk.columns.map((c) => c.name))).toEqual([["issuer_did", "jti"]]);
+    expect(columns.find((c) => c.name === "jti")?.primary).toBe(false);
+
+    const { readFileSync } = await import("node:fs");
+    const sql = readFileSync(new URL("../../drizzle/0047_service_auth_jti_per_issuer.sql", import.meta.url), "utf8");
+    expect(sql).toContain('PRIMARY KEY ("issuer_did","jti")');
+  });
+});

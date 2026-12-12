@@ -10,6 +10,8 @@ export default defineConfig({
     env: {
       COORDINATOR_URL: "http://coordinator.test:9443",
       COORDINATOR_API_KEY: "test-coordinator-key-0000000000000000000000",
+      // Tests use the default loopback PUBLIC_URL, also where NODE_ENV=production is global.
+      DEV_LOOPBACK: "1",
     },
   },
 });

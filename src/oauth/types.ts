@@ -14,7 +14,7 @@ export interface PendingAuthorization {
   state?: string;
   scopes: string[];
   resource: string;
-  /** Whether the consent page may offer the operator checkbox (user is an operator). */
+  /** Whether the consent page may offer the operator checkbox (an operator, and a redirect on a Claude host or loopback). */
   operatorEligible?: boolean;
   /** ms since epoch */
   expiresAt: number;

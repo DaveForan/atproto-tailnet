@@ -18,6 +18,7 @@ const plcDoc = {
   id: PLC_DID,
   alsoKnownAs: ["at://alice.example.com"],
   verificationMethod: [{ id: `${PLC_DID}#k`, type: "JsonWebKey2020", publicKeyJwk: jwk }],
+  authentication: [`${PLC_DID}#k`],
 };
 
 afterEach(() => {

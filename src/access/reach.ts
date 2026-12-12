@@ -5,7 +5,7 @@
  */
 
 import type { AccessPortSpec } from "../db/schema.js";
-import { shareIsLive, type CompileInput } from "./compiler.js";
+import { servedByGateway, shareIsLive, type CompileInput } from "./compiler.js";
 
 /** One reason why devices of another member reach the device. */
 export interface ReachEntry {
@@ -18,6 +18,8 @@ export interface ReachEntry {
   devices: string[] | "all";
   ports: AccessPortSpec[];
   expiresAt: Date | null;
+  /** True when the devices reach the port only through the gateway (a web service). */
+  gateway?: true;
 }
 
 export type ReachInput = Pick<CompileInput, "posts" | "connections" | "shares" | "nodeOwners" | "now">;
@@ -30,7 +32,7 @@ function moved(owners: ReadonlyMap<string, string> | undefined, nodeId: string, 
 
 /**
  * The entries that open `nodeId` in "member" mode. It must agree with `compileAccess`:
- * the test `reach agrees with the compiled rules` compares the two.
+ * the test `reach agrees with the compiled rules` compares the two. Entries with `gateway` have no rule.
  */
 export function deviceReach(input: ReachInput, nodeId: string): ReachEntry[] {
   const now = input.now ?? new Date();
@@ -56,6 +58,7 @@ export function deviceReach(input: ReachInput, nodeId: string): ReachEntry[] {
         devices,
         ports: [{ proto: post.proto, first: post.port, last: post.port }],
         expiresAt: null,
+        ...(servedByGateway(post) ? { gateway: true as const } : {}),
       });
     }
   }

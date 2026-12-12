@@ -210,32 +210,46 @@ describe("DIDResolver", () => {
     expect(fetchMock).toHaveBeenCalledTimes(2);
   });
 
-  it("falls back to verificationMethod when no assertionMethod", async () => {
-    const mockDoc = {
-      id: "did:web:fallback.example.com",
-      verificationMethod: [
-        {
-          id: "did:web:fallback.example.com#key-1",
-          type: "JsonWebKey2020",
-          publicKeyJwk: {
-            kty: "OKP",
-            crv: "Ed25519",
-            x: "O2onvM62pC1io6jQKm8Nc2UyFXcd4kOmOsBIoYtZ2ik",
-          },
-        },
-      ],
-    };
+  const ED_JWK = { kty: "OKP", crv: "Ed25519", x: "O2onvM62pC1io6jQKm8Nc2UyFXcd4kOmOsBIoYtZ2ik" };
+  const stubDoc = (doc: unknown) =>
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue({ ok: true, json: async () => doc }));
 
-    vi.stubGlobal(
-      "fetch",
-      vi.fn().mockResolvedValue({
-        ok: true,
-        json: async () => mockDoc,
-      }),
-    );
+  it("does not use a key that neither assertionMethod nor authentication names", async () => {
+    const id = "did:web:fallback.example.com";
+    stubDoc({
+      id,
+      verificationMethod: [{ id: `${id}#key-1`, type: "JsonWebKey2020", publicKeyJwk: ED_JWK }],
+      keyAgreement: [`${id}#key-1`],
+    });
+    expect(await resolver.resolve(id)).toBeNull();
+  });
 
-    const key = await resolver.resolve("did:web:fallback.example.com");
-    expect(key).not.toBeNull();
+  it("uses a key that authentication names when assertionMethod names none, also by relative id", async () => {
+    const id = "did:web:auth.example.com";
+    stubDoc({
+      id,
+      verificationMethod: [{ id: `${id}#key-1`, type: "JsonWebKey2020", publicKeyJwk: ED_JWK }],
+      assertionMethod: [],
+      authentication: ["#key-1"],
+    });
+    expect(await resolver.resolve(id)).not.toBeNull();
+  });
+
+  it("refuses a did:plc document whose id is another DID", async () => {
+    stubDoc({
+      id: "did:plc:other",
+      verificationMethod: [{ id: "did:plc:other#k", type: "JsonWebKey2020", publicKeyJwk: ED_JWK }],
+      authentication: ["did:plc:other#k"],
+    });
+    expect(await resolver.resolve("did:plc:wanted")).toBeNull();
+    expect(await resolver.resolveTyped("did:plc:wanted")).toBeNull();
+  });
+
+  it("guarded requests use their own agent with no kept-alive sockets", async () => {
+    const { guardedAgent } = await import("../identity/resolver.js");
+    const https = await import("node:https");
+    expect(guardedAgent).not.toBe(https.globalAgent);
+    expect((guardedAgent as unknown as { keepAlive: boolean }).keepAlive).toBe(false);
   });
 });
 

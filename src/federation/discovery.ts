@@ -7,7 +7,7 @@ import { logger } from "../logger.js";
 import { getResolver, guardedRequest, outboundErrorText, resolvesToPublicAddresses } from "../identity/resolver.js";
 import type { FederationDescriptor } from "./protocol.js";
 import type { PublicKeyResolver } from "../credentials/verifier.js";
-import { verifyMessage } from "./auth.js";
+import { verifyDescriptor } from "./auth.js";
 import { config } from "../config.js";
 
 const DISCOVERY_TIMEOUT_MS = 10_000;
@@ -114,7 +114,7 @@ export async function discoverPeer(
   if (typeof descriptor.collectiveDid !== "string" || !descriptor.collectiveDid.startsWith("did:")) {
     return { ok: false, error: "Discovery document names no valid collective DID" };
   }
-  if (!(await verifyMessage(resolver, descriptor.collectiveDid, descriptor))) {
+  if (!(await verifyDescriptor(resolver, descriptor.collectiveDid, descriptor))) {
     return {
       ok: false,
       error: `Descriptor signature does not verify against ${descriptor.collectiveDid}`,

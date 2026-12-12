@@ -4,7 +4,8 @@
  * Security: no shared secret exists, so a database copy cannot impersonate a device.
  */
 
-import { createHash, createPublicKey, randomBytes, randomInt, timingSafeEqual, verify } from "node:crypto";
+import { createHash, createHmac, createPublicKey, hkdfSync, randomBytes, randomInt, timingSafeEqual, verify } from "node:crypto";
+import { config } from "../config.js";
 
 export const CHALLENGE_TTL_MS = 5 * 60 * 1000;
 /** How long a proof counts for sensitive actions (step-up). */
@@ -81,9 +82,9 @@ function randomCode(length: number): string {
   return out;
 }
 
-/** Recovery codes as shown to the user: `XXXXX-XXXXX` (about 49 bits each). */
+/** Recovery codes as shown to the user: `XXXXX-XXXXX-XXXXX-XXXXX` (about 99 bits each). */
 export function generateRecoveryCodes(count = RECOVERY_CODE_COUNT): string[] {
-  return Array.from({ length: count }, () => `${randomCode(5)}-${randomCode(5)}`);
+  return Array.from({ length: count }, () => [0, 1, 2, 3].map(() => randomCode(5)).join("-"));
 }
 
 /** Canonical form for hashing: upper case, no separators or spaces. */
@@ -91,8 +92,31 @@ export function normalizeRecoveryCode(code: string): string {
   return code.toUpperCase().replace(/[^A-Z0-9]/g, "");
 }
 
-export function hashRecoveryCode(code: string): string {
-  return createHash("sha256").update(normalizeRecoveryCode(code)).digest("hex");
+const peppers = new Map<string, Buffer>();
+
+function recoveryPepper(secret: string): Buffer {
+  let key = peppers.get(secret);
+  if (!key) {
+    key = Buffer.from(hkdfSync("sha256", secret, Buffer.alloc(0), "recovery-code-v1", 32));
+    peppers.set(secret, key);
+  }
+  return key;
+}
+
+/**
+ * Stored form of a recovery code: HMAC-SHA256 with a key derived from SESSION_SECRET.
+ * Security: the key is not in the database, so a database copy does not permit an offline search.
+ */
+export function hashRecoveryCode(code: string, secret: string = config.sessionSecret): string {
+  return createHmac("sha256", recoveryPepper(secret)).update(normalizeRecoveryCode(code)).digest("hex");
+}
+
+/**
+ * Every stored form that `code` can match.
+ * Two forms exist: codes made before the keyed hash are stored as plain SHA-256.
+ */
+export function recoveryCodeHashes(code: string, secret: string = config.sessionSecret): string[] {
+  return [hashRecoveryCode(code, secret), createHash("sha256").update(normalizeRecoveryCode(code)).digest("hex")];
 }
 
 /** Six characters shown on a new device and typed on a trusted one. */

@@ -37,7 +37,7 @@ import { config } from "../config.js";
 import { getCoordinatorClient } from "../orchestrator/control-client.js";
 import { CFP_VERSION } from "../federation/protocol.js";
 import { scopeDeclarationSchema } from "../federation/scoping.js";
-import { signedPayload } from "../federation/auth.js";
+import { descriptorPayload } from "../federation/auth.js";
 import { discoverPeer } from "../federation/discovery.js";
 import { outboxStatus, parseOutboxEntry } from "../federation/outbox.js";
 import { parseBody } from "./validation.js";
@@ -850,7 +850,7 @@ federationRouter.get(
     // Detached JWS by the collective's key over the JCS form of the document
     // without `signature` (the CFP signing payload, see federation/auth.ts).
     try {
-      discovery.signature = await signAsCollective(tenant.id, signedPayload(discovery));
+      discovery.signature = await signAsCollective(tenant.id, descriptorPayload(discovery));
     } catch (err) {
       logger.error({ tenantId: tenant.id, err }, "failed to sign discovery document");
       res.status(500).json({ error: "Failed to sign discovery document" });

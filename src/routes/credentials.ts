@@ -462,20 +462,33 @@ credentialsRouter.post(
 
     const result = await verifyCredential(jwt, getResolver());
     if (!result.valid) {
-      res.json(result);
+      res.json({ ...result, trustedIssuer: false });
       return;
     }
+
+    const { jti, iss } = jose.decodeJwt(jwt);
+    // `valid` says only that the issuer's own key signed it. Anyone can make an issuer DID.
+    const trustedIssuer = !!iss && (await isLocalCollectiveDid(iss));
 
     // A good signature is not enough: the issuer may have revoked it.
-    const { jti, iss } = jose.decodeJwt(jwt);
     if (jti && iss && (await findRevocation(jti, iss))) {
-      res.json({ ...result, valid: false, revoked: true, error: "Credential revoked" });
+      res.json({ ...result, trustedIssuer, valid: false, revoked: true, error: "Credential revoked" });
       return;
     }
 
-    res.json(result);
+    res.json({ ...result, trustedIssuer });
   },
 );
+
+/** True when `did` is the DID of a collective that this instance hosts. */
+async function isLocalCollectiveDid(did: string): Promise<boolean> {
+  const [row] = await db
+    .select({ did: collectiveDids.did })
+    .from(collectiveDids)
+    .where(eq(collectiveDids.did, did))
+    .limit(1);
+  return !!row;
+}
 
 /**
  * Revocation record for a credential. Credential ids (`jti`) are only unique

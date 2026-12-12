@@ -53,7 +53,7 @@ vi.mock("../audit/log.js", () => ({ logAudit }));
 
 import express from "express";
 import type { Request, Response, NextFunction } from "express";
-import { deviceSignInRouter, DEVICE_SIGNIN_APPROVE_LIMIT } from "../routes/device-signin.js";
+import { deviceSignInRouter, DEVICE_SIGNIN_APPROVE_LIMIT, sameNetwork } from "../routes/device-signin.js";
 
 const ID = "0123456789abcdef0123456789abcdef";
 const T = "11111111-1111-4111-8111-111111111111";
@@ -99,9 +99,15 @@ beforeEach(() => {
   nodes.length = 0;
   coord.getDeviceAuth.mockResolvedValue({
     hostname: "phone", os: "iOS", fingerprint: "aaaa-bbbb-cccc-dddd", pending: true, registered_tenant_id: null,
-    requester_ip: "203.0.113.7", requested_at: new Date(Date.now() - 30_000).toISOString(),
+    // The test client's own address, so the device is on the approver's network
+    requester_ip: "127.0.0.1", requested_at: new Date(Date.now() - 30_000).toISOString(),
   });
 });
+const elsewhere = () =>
+  coord.getDeviceAuth.mockResolvedValue({
+    hostname: "phone", os: "iOS", fingerprint: "aaaa-bbbb-cccc-dddd", pending: true, registered_tenant_id: null,
+    requester_ip: "203.0.113.7", requested_at: new Date(Date.now() - 30_000).toISOString(),
+  });
 
 describe("device sign-in", () => {
   it("needs a dashboard session: anonymous visitors and agent tokens are refused", async () => {
@@ -209,9 +215,46 @@ describe("device sign-in", () => {
   });
   it("shows where and when the device asked (phishing check)", async () => {
     results.push([{ tenant: tenant(), membership: { isOriginator: true }, role: { permissions: [] } }]);
+    const near = await call("GET", ID);
+    expect(near.json.sameNetwork).toBe(true);
+    elsewhere();
+    results.push([{ tenant: tenant(), membership: { isOriginator: true }, role: { permissions: [] } }]);
     const r = await call("GET", ID);
     expect(r.json.requesterIp).toBe("203.0.113.7");
+    expect(r.json.sameNetwork).toBe(false);
     expect(typeof r.json.requestedAt).toBe("string");
+  });
+
+  it("a device on another network needs confirmDifferentNetwork: true", async () => {
+    elsewhere();
+    const refused = await call("POST", `${ID}/approve`, { tenantId: T, confirm: true }, { "x-user": "u-net" });
+    expect(refused.status).toBe(400);
+    expect(refused.json.code).toBe("different_network_confirm_required");
+    expect(coord.approveDeviceAuth).not.toHaveBeenCalled();
+    results.push(ctx(), []);
+    const ok = await call("POST", `${ID}/approve`, { tenantId: T, confirm: true, confirmDifferentNetwork: true }, { "x-user": "u-net" });
+    expect(ok.status).toBe(200);
+    expect(logAudit).toHaveBeenCalledWith(expect.objectContaining({ metadata: expect.objectContaining({ sameNetwork: false }) }));
+  });
+
+  it("an unknown requester address counts as another network", async () => {
+    coord.getDeviceAuth.mockResolvedValue({
+      hostname: "h", os: "", fingerprint: "f", pending: true, registered_tenant_id: null, requester_ip: null,
+    });
+    const r = await call("POST", `${ID}/approve`, { tenantId: T, confirm: true }, { "x-user": "u-net2" });
+    expect(r.json.code).toBe("different_network_confirm_required");
+  });
+
+  it("sameNetwork compares IPv4 exactly and IPv6 by /64", () => {
+    expect(sameNetwork("203.0.113.7", "203.0.113.7")).toBe(true);
+    expect(sameNetwork("203.0.113.7", "::ffff:203.0.113.7")).toBe(true);
+    expect(sameNetwork("203.0.113.7", "203.0.113.8")).toBe(false);
+    expect(sameNetwork("2001:db8:1:2::1", "2001:db8:1:2:aaaa:bbbb:cccc:dddd")).toBe(true);
+    expect(sameNetwork("2001:db8:1:2::1", "2001:db8:1:3::1")).toBe(false);
+    expect(sameNetwork("2001:db8::1", "203.0.113.7")).toBe(false);
+    expect(sameNetwork(null, "203.0.113.7")).toBe(false);
+    expect(sameNetwork("203.0.113.7", undefined)).toBe(false);
+    expect(sameNetwork("not-an-ip", "not-an-ip")).toBe(false);
   });
 
   it("approval needs confirm: true from the person who started the sign-in", async () => {
@@ -246,7 +289,7 @@ describe("device sign-in", () => {
     results.push(ctx(), []);
     expect((await call("POST", `${ID}/approve`, { tenantId: T, confirm: true }, { "x-user": "u-audit" })).status).toBe(200);
     expect(logAudit).toHaveBeenCalledWith(
-      expect.objectContaining({ action: "device_signin_approved", metadata: expect.objectContaining({ requesterIp: "203.0.113.7" }) }),
+      expect.objectContaining({ action: "device_signin_approved", metadata: expect.objectContaining({ requesterIp: "127.0.0.1", sameNetwork: true }) }),
     );
   });
 

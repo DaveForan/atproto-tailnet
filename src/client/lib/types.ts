@@ -530,6 +530,8 @@ export interface CredentialResult {
 
 export interface VerifyResult {
   valid: boolean;
+  /** True when a collective of this instance issued the credential. `valid` alone only means the signature is good. */
+  trustedIssuer?: boolean;
   claims?: Record<string, unknown>;
   error?: string;
 }

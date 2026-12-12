@@ -73,7 +73,7 @@ in the coordinator. The dashboard hides the Federation and Traversal tabs.
 | Area | State |
 |---|---|
 | Link lifecycle (request, accept, reject, revoke) | Done in the TS service. Same-instance links write the database. Cross-instance links send signed LINK_* messages through an outbox with retry and backoff. |
-| Message signing | Done. TS and Rust sign RFC 8785 (JCS) payloads. Shared test vectors prove that both sides produce the same bytes. |
+| Message signing | Done. TS and Rust sign RFC 8785 (JCS) payloads that include the audience DID (`aud`, not sent). Shared test vectors prove that both sides produce the same bytes. |
 | CFP handshake | Done in the TS service (HELLO, CHALLENGE, COMMIT). Type-bound challenge responses. Sender and signature checks on every message. |
 | CIDR agreement and import filter | Done. `filterImportedPrefixes` imports only prefixes inside agreed CIDRs. |
 | Route install | Done for both modes: Headscale `autoApprovers`, coordinator auto-approvers for `tag:federation-relay`. |

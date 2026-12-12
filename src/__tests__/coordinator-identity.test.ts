@@ -27,21 +27,21 @@ describe("buildTenantIdentity", () => {
     queue.push(
       [{ name: "Dave's tailnet", slug: "daveforan-bsky-social" }],
       [
-        { userId: "u-1", handle: "daveforan.bsky.social", displayName: "Dave" },
-        { userId: "u-2", handle: "friend.bsky.social", displayName: null },
+        { userId: "u-1", did: "did:plc:one", handle: "daveforan.bsky.social", displayName: "Dave" },
+        { userId: "u-2", did: "did:plc:two", handle: "friend.bsky.social", displayName: null },
       ],
     );
     expect(await buildTenantIdentity("t-1")).toEqual({
       tailnet_name: "Dave's tailnet",
       users: {
-        "u-1": { login_name: "daveforan.bsky.social", display_name: "Dave" },
-        "u-2": { login_name: "friend.bsky.social", display_name: "friend.bsky.social" },
+        "u-1": { login_name: "daveforan.bsky.social", display_name: "Dave (daveforan.bsky.social)", did: "did:plc:one" },
+        "u-2": { login_name: "friend.bsky.social", display_name: "friend.bsky.social", did: "did:plc:two" },
       },
     });
   });
 
   it("falls back to the slug and clips long names", async () => {
-    queue.push([{ name: "", slug: "my-slug" }], [{ userId: "u-1", handle: "h".repeat(400), displayName: "  " }]);
+    queue.push([{ name: "", slug: "my-slug" }], [{ userId: "u-1", did: "did:plc:one", handle: "h".repeat(400), displayName: "  " }]);
     const id = await buildTenantIdentity("t-1");
     expect(id?.tailnet_name).toBe("my-slug");
     expect(id?.users["u-1"].login_name).toHaveLength(256);

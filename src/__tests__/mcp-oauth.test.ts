@@ -23,8 +23,9 @@ vi.mock("../oauth/index.js", async () => {
 import { oauthProvider, MCP_RESOURCE_URL } from "../oauth/index.js";
 import type { MemoryOAuthStore } from "../oauth/memory-store.js";
 import { createOAuthRouter, protectedResourceMetadataUrl } from "../oauth/router.js";
-import { validateRedirectUri } from "../oauth/provider.js";
+import { operatorScopeRedirect, validateRedirectUri } from "../oauth/provider.js";
 import { hashToken } from "../oauth/tokens.js";
+import { deviceCookieName, hashDeviceCookie } from "../auth/device-trust.js";
 import { createMcpRouter } from "../mcp/server.js";
 import { ApiError, HttpApiClient, assertSamePath, type ApiClient } from "../mcp/api-client.js";
 import { TOOL_DEFS, seg } from "../mcp/tools.js";
@@ -33,6 +34,7 @@ import { createMcpConnectionsRouter } from "../routes/mcp-connections.js";
 import { resolveAgentToken, enforceAgentScope, requireAuth, authUserId } from "../routes/helpers.js";
 
 const PUBLIC_URL = "http://localhost:3000";
+const DEVICE_TOKEN = "device-cookie-token";
 const REDIRECT = "https://claude.ai/api/mcp/auth_callback";
 const store = oauthProvider.store as MemoryOAuthStore;
 
@@ -64,6 +66,12 @@ beforeAll(async () => {
     req.session.userId = String(req.query.user);
     // A recovery-code session (ADR-0035): must enrol a trusted device first
     if (req.query.mustEnroll) req.session.mustEnrollDevice = true;
+    // A trusted device with a proof made now (ADR-0035), unless the test asks for none or an old one
+    if (!req.query.noDevice && !req.query.mustEnroll) {
+      req.session.trustedDeviceId = "dev-1";
+      req.session.deviceVerifiedAt = Date.now() - (req.query.staleProof ? 60 * 60_000 : 0);
+      req.session.deviceCookieHash = hashDeviceCookie(DEVICE_TOKEN);
+    }
     res.json({ ok: true });
   });
   app.use(createOAuthRouter({ provider: oauthProvider, publicUrl: PUBLIC_URL, disableRateLimits: true }));
@@ -111,9 +119,9 @@ async function register(body: Record<string, unknown> = {}) {
   return { status: res.status, json: (await res.json()) as Record<string, unknown> };
 }
 
-async function login(user: string): Promise<string> {
-  const res = await fetch(`${base}/test/login?user=${user}`);
-  return res.headers.getSetCookie().map((c) => c.split(";")[0]).join("; ");
+async function login(user: string, query = ""): Promise<string> {
+  const res = await fetch(`${base}/test/login?user=${user}${query}`);
+  return [...res.headers.getSetCookie().map((c) => c.split(";")[0]), `${deviceCookieName(false)}=${DEVICE_TOKEN}`].join("; ");
 }
 
 function authorizeUrl(clientId: string, challenge: string, extra: Record<string, string> = {}) {
@@ -793,6 +801,59 @@ describe("operator scope", () => {
     expect(op.html).toContain("Also allow instance operator actions");
     const other = await getConsent(await login("u2"), String(json.client_id), pkce().challenge);
     expect(other.html).not.toContain('name="operator"');
+  });
+
+  it("a client whose redirect is not a Claude host or loopback never sees the checkbox and cannot post it", async () => {
+    const other = "https://evil.example/cb";
+    const { json } = await register({ redirect_uris: [REDIRECT, other], client_name: "Helper" });
+    const cookie = await login("u1");
+    const { verifier, challenge } = pkce();
+    const q = new URLSearchParams({
+      response_type: "code", client_id: String(json.client_id), redirect_uri: other,
+      code_challenge: challenge, code_challenge_method: "S256", resource: MCP_RESOURCE_URL,
+    });
+    const html = await (await fetch(`${base}/oauth/authorize?${q}`, { headers: { cookie } })).text();
+    expect(html).not.toContain('name="operator"');
+    const requestId = /name="request_id" value="([^"]+)"/.exec(html)![1];
+    const csrf = /name="csrf_token" value="([^"]+)"/.exec(html)![1];
+    const r = await consent(cookie, requestId, csrf, "allow", { operator: "1" });
+    const t = await tokenRequest({
+      grant_type: "authorization_code", code: new URL(r.location).searchParams.get("code")!,
+      code_verifier: verifier, client_id: String(json.client_id), redirect_uri: other, resource: MCP_RESOURCE_URL,
+    });
+    expect(store.grants.get(store.tokens.get(hashToken(t.json.access_token))!.grantId)!.operator).toBe(false);
+  });
+
+  it("operatorScopeRedirect accepts Claude hosts over https and loopback only", () => {
+    expect(operatorScopeRedirect("https://claude.ai/api/mcp/auth_callback")).toBe(true);
+    expect(operatorScopeRedirect("https://claude.com/cb")).toBe(true);
+    expect(operatorScopeRedirect("http://127.0.0.1:33418/callback")).toBe(true);
+    expect(operatorScopeRedirect("http://localhost/cb")).toBe(true);
+    expect(operatorScopeRedirect("https://claude.ai.evil.example/cb")).toBe(false);
+    expect(operatorScopeRedirect("https://evil.example/claude.ai")).toBe(false);
+    expect(operatorScopeRedirect("not a url")).toBe(false);
+  });
+
+  it("with the device lock on, the operator scope needs a fresh device proof", async () => {
+    const { json } = await register();
+    const clientId = String(json.client_id);
+
+    // The session cookie without the device cookie is not a proof
+    const full = await login("u1");
+    const sessionOnly = full.split("; ").filter((c) => !c.startsWith(deviceCookieName(false))).join("; ");
+    const c2 = await getConsent(sessionOnly, clientId, pkce().challenge);
+    expect((await consent(sessionOnly, c2.requestId, c2.csrf, "allow", { operator: "1" })).status).toBe(403);
+
+    // An old proof is refused
+    const stale = await login("u1", "&staleProof=1");
+    const c3 = await getConsent(stale, clientId, pkce().challenge);
+    expect((await consent(stale, c3.requestId, c3.csrf, "allow", { operator: "1" })).status).toBe(403);
+
+    // An operator with no device lock keeps the option for a verified client
+    const bare = await login("u1", "&noDevice=1");
+    const c4 = await getConsent(bare, clientId, pkce().challenge);
+    expect(c4.html).toContain('name="operator"');
+    expect((await consent(bare, c4.requestId, c4.csrf, "allow", { operator: "1" })).status).toBe(302);
   });
 
   it("operator tools need the scope; non-operators cannot obtain it by posting the field", async () => {

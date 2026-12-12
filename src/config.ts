@@ -62,7 +62,13 @@ const configSchema = z.object({
   /** Docker network that federation relay containers join. Only used with federation. */
   federationRelayNetwork: z.string().min(1).optional(),
   /** Reverse-proxy hops to trust for X-Forwarded-* (1 behind Caddy). 0 = direct exposure. */
-  trustProxy: z.coerce.number().int().min(0).max(5).default(0),
+  /** Hop count, or the addresses of the proxies (comma-separated addresses or CIDRs). An address cannot be spoofed by another container. */
+  trustProxy: z
+    .union([
+      z.coerce.number().int().min(0).max(5),
+      z.string().regex(/^[0-9a-fA-F:.]+(\/\d{1,3})?(\s*,\s*[0-9a-fA-F:.]+(\/\d{1,3})?)*$/, "TRUST_PROXY must be a hop count or a list of addresses"),
+    ])
+    .default(0),
   /**
    * Instance operator DIDs (OPERATOR_DIDS, comma-separated).
    * Only operators and their designated creators can create tailnets. Only operators can reach /api/operator/*.
@@ -100,6 +106,18 @@ export const config = configSchema.parse({
   federationKeyEncryptionKey: process.env.FEDERATION_KEY_ENCRYPTION_KEY || undefined,
   operatorDids: parseDidList(process.env.OPERATOR_DIDS),
 });
+
+/**
+ * Returns an error when a production process has no PUBLIC_URL, else null.
+ * Security: the default URL is loopback, and loopback mode turns off the secret checks and the OAuth SSRF guard.
+ */
+export function publicUrlProblem(env: { NODE_ENV?: string; PUBLIC_URL?: string; DEV_LOOPBACK?: string }): string | null {
+  if (env.NODE_ENV !== "production" || env.PUBLIC_URL || env.DEV_LOOPBACK === "1") return null;
+  return "PUBLIC_URL is required when NODE_ENV=production. For a local loopback run, set PUBLIC_URL or DEV_LOOPBACK=1";
+}
+
+const publicUrlError = publicUrlProblem(process.env);
+if (publicUrlError) throw new Error(publicUrlError);
 
 // COORDINATOR_URL is operator config, not user input, so private addresses are expected.
 // SSRF protection for user-supplied URLs is in identity/resolver.ts.

@@ -6,6 +6,7 @@ import { generateHolderChallenge } from "../credentials/issuer.js";
 import { signDetached } from "../identity/keys.js";
 import {
   buildAnnouncements,
+  descriptorPayload,
   filterImportedPrefixes,
   isFresh,
   makeHandshakeCallbacks,
@@ -74,7 +75,7 @@ describe("CFP handshake with real signatures", () => {
     if (!challenge.ok) return;
 
     const challengeMsg = wire(challenge.message);
-    expect(await verifyMessage(resolver, BETA, challengeMsg)).toBe(true);
+    expect(await verifyMessage(resolver, BETA, challengeMsg, ALPHA)).toBe(true);
 
     const commit = await handleChallenge(hello.state, challengeMsg, aCb);
     expect(commit.ok).toBe(true);
@@ -85,7 +86,7 @@ describe("CFP handshake with real signatures", () => {
     if (!established.ok) return;
 
     const establishedMsg = wire(established.message);
-    expect(await verifyMessage(resolver, BETA, establishedMsg)).toBe(true);
+    expect(await verifyMessage(resolver, BETA, establishedMsg, ALPHA)).toBe(true);
 
     const final = handleEstablished(commit.state, establishedMsg);
     expect(final.phase).toBe("established");
@@ -101,6 +102,17 @@ describe("CFP handshake with real signatures", () => {
     );
     const result = await handleHello(
       createHandshake(BETA), wire(forged.message), [], ["route-exchange"], await callbacksFor(beta, []),
+    );
+    expect(result.ok).toBe(false);
+    if (!result.ok) expect(result.error).toContain("signature");
+  });
+
+  it("rejects a HELLO that was signed for another collective", async () => {
+    const hello = await initiateHello(
+      createHandshake(ALPHA), BETA, "peer", [], ["route-exchange"], await callbacksFor(alpha, []),
+    );
+    const result = await handleHello(
+      createHandshake(MALLORY), wire(hello.message), [], ["route-exchange"], await callbacksFor(mallory, []),
     );
     expect(result.ok).toBe(false);
     if (!result.ok) expect(result.error).toContain("signature");
@@ -147,33 +159,60 @@ describe("message signing", () => {
   it("signs session messages so the peer can verify them after transport", async () => {
     const keepalive = await signMessage(
       { type: "KEEPALIVE" as const, sessionId: "s1", sequenceNumber: 7, timestamp: new Date().toISOString() },
+      BETA,
       alpha.sign,
     );
-    expect(await verifyMessage(resolver, ALPHA, wire(keepalive))).toBe(true);
-    expect(await verifyMessage(resolver, BETA, wire(keepalive))).toBe(false);
-    expect(await verifyMessage(resolver, ALPHA, { ...wire(keepalive), sessionId: "s2" })).toBe(false);
-    expect(await verifyMessage(resolver, "did:web:unknown.example.com", wire(keepalive))).toBe(false);
+    expect(await verifyMessage(resolver, ALPHA, wire(keepalive), BETA)).toBe(true);
+    expect(await verifyMessage(resolver, BETA, wire(keepalive), BETA)).toBe(false);
+    expect(await verifyMessage(resolver, ALPHA, { ...wire(keepalive), sessionId: "s2" }, BETA)).toBe(false);
+    expect(await verifyMessage(resolver, "did:web:unknown.example.com", wire(keepalive), BETA)).toBe(false);
   });
 
   it("refuses unsigned messages", async () => {
-    expect(await verifyMessage(resolver, ALPHA, { signature: "" })).toBe(false);
-    expect(await verifyMessage(resolver, ALPHA, {})).toBe(false);
+    expect(await verifyMessage(resolver, ALPHA, { signature: "" }, BETA)).toBe(false);
+    expect(await verifyMessage(resolver, ALPHA, {}, BETA)).toBe(false);
   });
 
-  it("excludes the signature from the signed payload", () => {
-    expect(signedPayload({ a: 1, signature: "x", b: 2 })).toBe('{"a":1,"b":2}');
+  it("excludes the signature from the signed payload and adds the audience", () => {
+    expect(signedPayload({ a: 1, signature: "x", b: 2 }, BETA)).toBe(`{"a":1,"aud":"${BETA}","b":2}`);
+    expect(descriptorPayload({ a: 1, signature: "x", b: 2 })).toBe('{"a":1,"b":2}');
+  });
+
+  it("a message signed for one collective does not verify for another", async () => {
+    const revoke = await signMessage(
+      { type: "LINK_REVOKE" as const, messageId: "m1", collectiveDid: ALPHA, permanent: true, timestamp: new Date().toISOString() },
+      BETA,
+      alpha.sign,
+    );
+    expect(await verifyMessage(resolver, ALPHA, wire(revoke), BETA)).toBe(true);
+    expect(await verifyMessage(resolver, ALPHA, wire(revoke), MALLORY)).toBe(false);
+  });
+
+  it("a message signed without an audience does not verify", async () => {
+    const unsigned = { type: "KEEPALIVE" as const, sessionId: "s1", sequenceNumber: 1, timestamp: new Date().toISOString() };
+    const old = { ...unsigned, signature: await alpha.sign(descriptorPayload(unsigned)) };
+    expect(await verifyMessage(resolver, ALPHA, old, BETA)).toBe(false);
+  });
+
+  it("refuses a message that transmits an aud member, and an empty audience", async () => {
+    const unsigned = { type: "KEEPALIVE" as const, sessionId: "s1", sequenceNumber: 1, timestamp: new Date().toISOString(), aud: BETA };
+    const forged = { ...unsigned, signature: await alpha.sign(descriptorPayload(unsigned)) };
+    expect(await verifyMessage(resolver, ALPHA, forged, BETA)).toBe(false);
+    expect(() => signedPayload(unsigned, BETA)).toThrow();
+    expect(() => signedPayload({ a: 1 }, "")).toThrow();
   });
 
   it("signs the JCS form, so transmitted key order does not matter", async () => {
     const keepalive = await signMessage(
       { type: "KEEPALIVE" as const, sessionId: "s1", sequenceNumber: 1, timestamp: new Date().toISOString() },
+      BETA,
       alpha.sign,
     );
     const reordered = Object.fromEntries(Object.entries(wire(keepalive)).reverse());
-    expect(signedPayload(reordered)).toBe(signedPayload(keepalive));
-    expect(await verifyMessage(resolver, ALPHA, reordered)).toBe(true);
+    expect(signedPayload(reordered, BETA)).toBe(signedPayload(keepalive, BETA));
+    expect(await verifyMessage(resolver, ALPHA, reordered, BETA)).toBe(true);
     // Members the receiver does not know about are still covered.
-    expect(await verifyMessage(resolver, ALPHA, { ...wire(keepalive), extra: 1 })).toBe(false);
+    expect(await verifyMessage(resolver, ALPHA, { ...wire(keepalive), extra: 1 }, BETA)).toBe(false);
   });
 
   it("only accepts timestamps close to now", () => {
@@ -268,7 +307,7 @@ describe("CFP challenge response is domain-separated", () => {
     // Replace the response with ALPHA's signature over the bare nonce (a holder-binding proof).
     const bareProof = await alpha.sign(challenge.message.nonce);
     const unsigned = { ...wire(commit.message), challengeSignature: bareProof, signature: undefined };
-    const forged = { ...unsigned, signature: await alpha.sign(signedPayload(unsigned)) };
+    const forged = { ...unsigned, signature: await alpha.sign(signedPayload(unsigned, BETA)) };
     const result = await handleCommit(challenge.state, wire(forged), bCb);
     expect(result.ok).toBe(false);
     if (!result.ok) expect(result.error).toContain("nonce signature");

@@ -38,7 +38,7 @@ export function PendingInvitations({
           <li key={inv.id} className="item-row">
             <div className="item-info">
               <span className="item-name">{inv.tenantName}</span>
-              <span className="item-detail">from {inv.inviterDisplayName || inv.inviterHandle}</span>
+              <span className="item-detail">from {inv.inviterDisplayName ? `${inv.inviterDisplayName} (@${inv.inviterHandle})` : `@${inv.inviterHandle}`}</span>
             </div>
             <div className="item-actions">
               <button

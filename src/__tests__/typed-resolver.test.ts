@@ -274,6 +274,20 @@ describe("resolveTyped — local lookup", () => {
     resolver.clearCache();
     vi.restoreAllMocks();
   });
+
+  it("does not cache a local key: a suspended or rotated collective stops verifying at once", async () => {
+    vi.stubGlobal("fetch", vi.fn());
+    let hosted = true;
+    const resolver = new DIDResolver({
+      localLookup: async () => (hosted ? ED25519_JWK : null),
+      hostCheck: async () => false,
+    });
+    const did = "did:web:localhost%3A3000:collective:a";
+    expect(await resolver.resolveTyped(did, { methodId: "#signing-key" })).not.toBeNull();
+    hosted = false;
+    expect(await resolver.resolveTyped(did, { methodId: "#signing-key" })).toBeNull();
+    vi.restoreAllMocks();
+  });
 });
 
 describe("resolveTyped — caching", () => {

@@ -36,7 +36,7 @@ vi.mock("../identity/resolver.js", async (orig) => ({
 
 import * as crypto from "node:crypto";
 import { discoverPeer, isAllowedBrokerUrl, isOwnOrigin } from "../federation/discovery.js";
-import { signedPayload } from "../federation/auth.js";
+import { descriptorPayload } from "../federation/auth.js";
 import { signDetached } from "../identity/keys.js";
 import type { PublicKeyResolver } from "../credentials/verifier.js";
 
@@ -76,7 +76,7 @@ describe("discoverPeer", () => {
       capabilities: ["route-exchange"],
       derpEndpoints: [],
     };
-    const descriptor = { ...unsigned, signature: signDetached(privateKey, signedPayload(unsigned)) };
+    const descriptor = { ...unsigned, signature: signDetached(privateKey, descriptorPayload(unsigned)) };
     const resolver: PublicKeyResolver = { resolve: async (d) => (d === did ? publicKey : null) };
     vi.stubGlobal(
       "fetch",

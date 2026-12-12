@@ -29,7 +29,17 @@ A web application on one of your devices can get an address such as `https://foo
 
 The application must listen on the tailnet address of the device (or on all addresses), not only on `localhost`.
 
-The application receives two headers that tell it who is calling: `X-Tailnet-User` (the sign-in name) and `X-Tailnet-Device` (the name of the device). A visitor cannot set these headers.
+The application receives headers that tell it who is calling:
+
+- `X-Tailnet-User-Did`: the DID of the member's account. A DID never moves to another person. Use it for access decisions.
+- `X-Tailnet-User`: the sign-in name (handle). A handle can change, and a released handle can go to another person. Use it for display only.
+- `X-Tailnet-Device`: the name of the device.
+
+A visitor cannot set these headers in a request through the gateway. The gateway removes them and writes its own.
+
+The application must trust these headers only on connections from the gateway. The form shows the tailnet address of the gateway after the first web service exists. Other paths to the port do not go through the gateway: your own devices, a device share on the same port, and the open policy. A request on such a path can carry any header.
+
+Members who connect to a public web service reach it through the web address only. They get no direct path to the port.
 
 A person who is not allowed to see the service gets the same answer as for a name that does not exist. From the public internet the address does not work.
 

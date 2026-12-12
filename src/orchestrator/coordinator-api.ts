@@ -421,6 +421,12 @@ export class CoordinatorApiClient {
     return data.nodes.filter((n) => !(n.tags ?? []).includes(GATEWAY_TAG)).map(toControlNode);
   }
 
+  /** Tailnet address of the tenant's gateway node, or null before the first web service. */
+  async gatewayAddress(): Promise<string | null> {
+    const data = (await this.request("GET", this.tenantPath("/nodes"))) as { nodes: CoordinatorNode[] };
+    return data.nodes.find((n) => (n.tags ?? []).includes(GATEWAY_TAG))?.ipv4 ?? null;
+  }
+
   async getNode(nodeId: string): Promise<ControlNode> {
     const tenant = this.tenant;
     const data = (await this.request("GET", `/api/nodes/${encodeURIComponent(nodeId)}`)) as CoordinatorNode;

@@ -63,7 +63,12 @@ export const federationPostureEnum = pgEnum("federation_posture", [
 export const users = pgTable("users", {
   id: uuid("id").defaultRandom().primaryKey(),
   did: text("did").notNull().unique(),
+  /** The verified handle, lowercase. The DID when no handle verifies. Unique (`users_handle_unique`). */
   handle: text("handle").notNull(),
+  /** Last time the handle verified both ways. */
+  handleVerifiedAt: timestamp("handle_verified_at"),
+  /** Last attempt to verify the handle. Orders the queue of the periodic check. */
+  handleCheckedAt: timestamp("handle_checked_at"),
   displayName: text("display_name"),
   avatarUrl: text("avatar_url"),
   /** Set by an instance operator: the user cannot sign in or use any credential. */
@@ -72,7 +77,7 @@ export const users = pgTable("users", {
   maxTrustedDevices: integer("max_trusted_devices").notNull().default(3),
   createdAt: timestamp("created_at").defaultNow().notNull(),
   updatedAt: timestamp("updated_at").defaultNow().notNull(),
-});
+}, (t) => [uniqueIndex("users_handle_unique").on(sql`lower(${t.handle})`)]);
 
 export const roles = pgTable(
   "roles",

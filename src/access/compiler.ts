@@ -38,6 +38,8 @@ export interface CompileInput {
     proto: "tcp" | "udp";
     port: number;
     authorId?: string;
+    name?: string | null;
+    web?: boolean;
   }>;
   connections: Array<{ postId: string; nodeId: string; userId?: string }>;
   shares: Array<{
@@ -155,10 +157,17 @@ function nodeNumber(id: string): number | null {
   return /^[1-9]\d{0,15}$/.test(id) ? Number(id) : null;
 }
 
+/** True for a post that the gateway serves over HTTPS (ADR-0030). */
+export function servedByGateway(post: { web?: boolean; proto?: string; port?: number; name?: string | null }): boolean {
+  return Boolean(post.web && post.proto === "tcp" && post.port && post.name);
+}
+
 /**
  * Compiles the rule set of one tailnet.
  * - A public service post opens its one port to the devices connected to it,
  *   and only while the post is approved.
+ * - A web service adds no rule. Connected devices reach it through the
+ *   gateway only, because a direct caller can forge the identity headers.
  * - A share opens the listed ports of the owner's device to the guest's
  *   devices (all of them, or the chosen ones) while it is active and not
  *   expired.
@@ -184,6 +193,7 @@ export function compileAccess(input: CompileInput): CoordinatorAccess {
   }
   for (const post of input.posts) {
     if (post.board !== "public" || post.status !== "approved") continue;
+    if (servedByGateway(post)) continue;
     if (ownerMoved(owners, post.nodeId, post.authorId)) continue;
     const dst = nodeNumber(post.nodeId);
     const sources = (byPost.get(post.id) ?? []).filter((n) => n !== dst).sort((a, b) => a - b);
@@ -278,7 +288,7 @@ export function compileDns(input: DnsInput): CoordinatorDns {
     if (node === null) continue;
     if (ownerMoved(input.nodeOwners, post.nodeId, post.authorId)) continue;
     // A web service is reached through the gateway on its HTTPS name
-    const web = post.web && post.proto === "tcp" && post.port ? { port: post.port } : {};
+    const web = servedByGateway(post) ? { port: post.port } : {};
     if (post.board === "private" && post.status !== "removed" && post.status !== "rejected") {
       records.push({ name: post.name, node, owner: post.authorId, ...web });
     } else if (post.board === "public" && post.status === "approved") {

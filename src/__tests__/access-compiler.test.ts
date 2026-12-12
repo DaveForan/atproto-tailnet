@@ -383,3 +383,23 @@ describe("posts for some roles", () => {
     ]);
   });
 });
+
+describe("web services open no direct path", () => {
+  const web = post({ id: "p1", authorId: "u-alice", name: "notes", web: true });
+  const connections = [{ postId: "p1", nodeId: "20", userId: "u-bob" }];
+
+  it("a connected device gets no rule to the port: it must use the gateway", () => {
+    expect(compileAccess(base({ posts: [web], connections })).rules).toEqual([]);
+    expect(compileAccess(base({ posts: [{ ...web, web: false }], connections })).rules).toHaveLength(1);
+  });
+
+  it("a UDP or nameless post is not a web service and keeps its rule", () => {
+    expect(compileAccess(base({ posts: [{ ...web, proto: "udp" as const }], connections })).rules).toHaveLength(1);
+    expect(compileAccess(base({ posts: [{ ...web, name: null }], connections })).rules).toHaveLength(1);
+  });
+
+  it("reach still lists the connected member, marked as through the gateway", () => {
+    const reach = deviceReach(base({ posts: [web], connections }), "10");
+    expect(reach).toMatchObject([{ kind: "service", id: "p1", userId: "u-bob", devices: ["20"], gateway: true }]);
+  });
+});

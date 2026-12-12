@@ -6,6 +6,7 @@
  */
 
 import { Router } from "express";
+import { BlockList, isIP } from "node:net";
 import rateLimit from "express-rate-limit";
 import { z } from "zod";
 import { and, eq, ne } from "drizzle-orm";
@@ -41,6 +42,29 @@ export function signInExpired(requestedAt: string | undefined, now = Date.now())
   if (!requestedAt) return false; // older coordinator: it enforces the expiry itself
   const at = Date.parse(requestedAt);
   return !Number.isFinite(at) || now - at >= SIGN_IN_TTL_MS;
+}
+
+/** Removes the IPv4-mapped prefix and a zone id. */
+function plainAddress(ip: string): string {
+  const bare = ip.trim().replace(/%.*$/, "");
+  const mapped = /^::ffff:(\d+\.\d+\.\d+\.\d+)$/i.exec(bare);
+  return mapped ? mapped[1] : bare;
+}
+
+/**
+ * True when the two addresses are the same network: equal IPv4, or the same IPv6 /64.
+ * A host has many addresses in its /64. A missing or malformed address is a different network.
+ */
+export function sameNetwork(a: string | null | undefined, b: string | null | undefined): boolean {
+  if (!a || !b) return false;
+  const x = plainAddress(a);
+  const y = plainAddress(b);
+  const family = isIP(x);
+  if (family === 0 || family !== isIP(y)) return false;
+  const list = new BlockList();
+  if (family === 4) list.addAddress(x, "ipv4");
+  else list.addSubnet(x, 64, "ipv6");
+  return list.check(y, family === 4 ? "ipv4" : "ipv6");
 }
 
 /**
@@ -96,6 +120,7 @@ deviceSignInRouter.get("/api/device-auth/:id", requireSession, viewLimiter, asyn
     device: { hostname: pending.hostname, os: pending.os, fingerprint: pending.fingerprint },
     // So the user can tell whether the request came from their own machine (phishing, ADR-0032)
     requesterIp: pending.requester_ip ?? null,
+    sameNetwork: sameNetwork(pending.requester_ip, req.ip),
     requestedAt: pending.requested_at ?? null,
     tailnets: rows
       .filter((r) => r.tenant.coordinatorTenantId && !r.tenant.suspended)
@@ -118,7 +143,9 @@ deviceSignInRouter.post("/api/device-auth/:id/approve", requireSession, approveL
     res.status(404).json({ error: "Sign-in link not found or expired" });
     return;
   }
-  const parsed = z.object({ tenantId: z.string().uuid(), confirm: z.literal(true) }).safeParse(req.body);
+  const parsed = z
+    .object({ tenantId: z.string().uuid(), confirm: z.literal(true), confirmDifferentNetwork: z.boolean().optional() })
+    .safeParse(req.body);
   if (!parsed.success) {
     res.status(400).json({
       error: "tenantId is required, and confirm that you just started the sign-in on this device",
@@ -130,6 +157,15 @@ deviceSignInRouter.post("/api/device-auth/:id/approve", requireSession, approveL
   const pending = (await coord.getDeviceAuth(id).catch(() => null)) as PendingSignIn | null;
   if (!pending?.pending || signInExpired(pending.requested_at)) {
     res.status(404).json({ error: "Sign-in link not found, expired or already used" });
+    return;
+  }
+  // A phishing link comes from the attacker's machine, so its address differs from the approver's
+  const onSameNetwork = sameNetwork(pending.requester_ip, req.ip);
+  if (!onSameNetwork && parsed.data.confirmDifferentNetwork !== true) {
+    res.status(400).json({
+      error: "This device is on a different network than you. Confirm that you started this sign-in yourself.",
+      code: "different_network_confirm_required",
+    });
     return;
   }
   const userId = req.session.userId!;
@@ -166,6 +202,7 @@ deviceSignInRouter.post("/api/device-auth/:id/approve", requireSession, approveL
       fingerprint: pending.fingerprint,
       hostname: pending.hostname,
       requesterIp: pending.requester_ip ?? null,
+      sameNetwork: onSameNetwork,
       requestedAt: pending.requested_at ?? null,
       hold,
     },

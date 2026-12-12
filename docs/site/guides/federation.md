@@ -25,7 +25,7 @@ A **collective** is the mesh network of a tenant, seen as a federation participa
 
 ### Collective Federation Protocol (CFP)
 
-CFP is the wire protocol for communication between collectives. It sends JSON messages over HTTPS. Detached JWS signatures over the raw request body authenticate the messages. Each message carries a `CFP-Recipient` header that identifies the target collective by DID.
+CFP is the wire protocol for communication between collectives. It sends JSON messages over HTTPS. Detached JWS signatures authenticate the messages. Each message carries a `CFP-Recipient` header that identifies the target collective by DID. The signature covers the RFC 8785 (JCS) form of the message without `signature`, plus the member `aud`. `aud` is the DID of the collective that receives the message, and it is not sent. A message for one collective does not verify at another collective.
 
 ### Federation posture
 

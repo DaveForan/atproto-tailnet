@@ -89,16 +89,17 @@ export function challengeResponsePayload(
   });
 }
 
-/** Verify `message.signature` by `did` over {@link signedPayload}; false on any failure. */
+/** Verify `message.signature` by `did` over {@link signedPayload} for `audienceDid`; false on any failure. */
 async function verifySigned(
   callbacks: HandshakeCallbacks,
   did: string,
   message: { signature?: unknown },
+  audienceDid: string,
 ): Promise<boolean> {
   if (typeof message.signature !== "string" || !message.signature) return false;
   let payload: string;
   try {
-    payload = signedPayload(message);
+    payload = signedPayload(message, audienceDid);
   } catch {
     return false;
   }
@@ -131,7 +132,7 @@ export async function initiateHello(
     protocolVersion: CFP_VERSION,
     timestamp: new Date().toISOString(),
   };
-  const message: HelloMessage = { ...unsigned, signature: await callbacks.sign(signedPayload(unsigned)) };
+  const message: HelloMessage = { ...unsigned, signature: await callbacks.sign(signedPayload(unsigned, remoteDid)) };
 
   return {
     state: {
@@ -155,8 +156,8 @@ export async function handleHello(
   | { ok: true; state: HandshakeState; message: ChallengeMessage }
   | { ok: false; state: HandshakeState; error: string }
 > {
-  // Over the message as received: JCS of every member but `signature`.
-  const valid = await verifySigned(callbacks, hello.collectiveDid, hello);
+  // Over the message as received: JCS of every member but `signature`, with us as the audience.
+  const valid = await verifySigned(callbacks, hello.collectiveDid, hello, state.localDid);
 
   if (!valid) {
     return {
@@ -197,7 +198,11 @@ export async function handleHello(
     negotiatedKeepaliveSeconds: keepalive,
     timestamp: new Date().toISOString(),
   };
-  const message: ChallengeMessage = { ...unsigned, signature: await callbacks.sign(signedPayload(unsigned)) };
+  // The CHALLENGE is a reply: its audience is the collective that sent the HELLO.
+  const message: ChallengeMessage = {
+    ...unsigned,
+    signature: await callbacks.sign(signedPayload(unsigned, hello.collectiveDid)),
+  };
 
   return {
     ok: true,
@@ -263,7 +268,7 @@ export async function handleChallenge(
   );
   const routes = callbacks.getLocalRoutes();
 
-  // Signed over JCS of every transmitted member except `signature`.
+  // Signed over JCS of every transmitted member except `signature`, plus the audience.
   // The receiver rebuilds the same bytes from the wire message.
   const unsigned: Omit<CommitMessage, "signature"> = {
     type: "COMMIT",
@@ -273,7 +278,7 @@ export async function handleChallenge(
     initialRoutes: routes,
     timestamp: new Date().toISOString(),
   };
-  const message: CommitMessage = { ...unsigned, signature: await callbacks.sign(signedPayload(unsigned)) };
+  const message: CommitMessage = { ...unsigned, signature: await callbacks.sign(signedPayload(unsigned, state.remoteDid)) };
 
   return {
     ok: true,
@@ -332,7 +337,7 @@ export async function handleCommit(
   }
 
   // The peer must sign the COMMIT itself (routes, timestamp), over the message as received.
-  const commitValid = await verifySigned(callbacks, commit.collectiveDid, commit);
+  const commitValid = await verifySigned(callbacks, commit.collectiveDid, commit, state.localDid);
   if (!commitValid) {
     return {
       ok: false,
@@ -366,7 +371,10 @@ export async function handleCommit(
     keepaliveIntervalSeconds: state.keepaliveSeconds ?? DEFAULT_KEEPALIVE_SECONDS,
     timestamp: new Date().toISOString(),
   };
-  const message: EstablishedMessage = { ...unsigned, signature: await callbacks.sign(signedPayload(unsigned)) };
+  const message: EstablishedMessage = {
+    ...unsigned,
+    signature: await callbacks.sign(signedPayload(unsigned, state.remoteDid)),
+  };
 
   return {
     ok: true,

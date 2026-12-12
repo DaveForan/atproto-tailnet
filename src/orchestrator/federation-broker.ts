@@ -15,7 +15,7 @@ import {
   collectiveDids,
   tenants,
 } from "../db/schema.js";
-import { config, tenantPublicUrl } from "../config.js";
+import { config, isLoopbackDeployment, tenantPublicUrl } from "../config.js";
 import { getCoordinatorClient } from "./control-client.js";
 import { createRelayHalf, destroyRelayHalf, isRelayHalfRunning } from "./relay.js";
 import { logger } from "../logger.js";
@@ -54,7 +54,13 @@ import {
   validateLocalOffer,
   validatePeerOffer,
 } from "../federation/cidr.js";
-import { encryptPrivateKey, loadPrivateKey, signDetached } from "../identity/keys.js";
+import {
+  decryptPrivateKey,
+  encryptPrivateKey,
+  isPlaintextKey,
+  signDetached,
+  storedKeyNeedsUpgrade,
+} from "../identity/keys.js";
 import type {
   Capability,
   ChallengeMessage,
@@ -319,6 +325,7 @@ async function teardownBrokerSession(stale: BrokerSession): Promise<void> {
           permanent: true,
           timestamp: new Date().toISOString(),
         },
+        session.peerDid,
         (payload) => signAsCollective(session.localTenantId, payload),
       );
       await sendRevoke(session.remoteEndpoint, revoke, session.peerDid);
@@ -376,6 +383,7 @@ async function sendKeepalives(): Promise<void> {
           sequenceNumber: Date.now(),
           timestamp: new Date().toISOString(),
         },
+        session.peerDid,
         (payload) => signAsCollective(session.localTenantId, payload),
       );
 
@@ -498,6 +506,7 @@ export async function ensureCollectiveDid(
     encryptedPrivateKey: encryptPrivateKey(
       privateKeyPem,
       config.federationKeyEncryptionKey,
+      collectiveKeyAad(tenantId),
     ),
   });
 
@@ -519,6 +528,13 @@ export function publicKeyFingerprint(publicKeyJwk: JsonWebKey): Promise<string> 
   return jose.calculateJwkThumbprint(publicKeyJwk as jose.JWK, "sha256");
 }
 
+/** Additional authenticated data that binds a stored private key to its tailnet. */
+export function collectiveKeyAad(tenantId: string): string {
+  return `collective-key:${tenantId}`;
+}
+
+let warnedPlaintextKey = false;
+
 /** Returns null when the collective has no DID yet. */
 export async function loadCollectiveKeyPair(tenantId: string): Promise<{
   did: string;
@@ -536,10 +552,24 @@ export async function loadCollectiveKeyPair(tenantId: string): Promise<{
 
   if (!row) return null;
 
-  const privateKey = loadPrivateKey(
-    row.encryptedPrivateKey,
-    config.federationKeyEncryptionKey,
-  );
+  const hexKey = config.federationKeyEncryptionKey;
+  const aad = collectiveKeyAad(tenantId);
+  // Rows written before the key was set, or before the tenant binding, are read once and stored again below.
+  const pem = decryptPrivateKey(row.encryptedPrivateKey, hexKey, { aad, allowPlaintext: true });
+  if (storedKeyNeedsUpgrade(row.encryptedPrivateKey, hexKey)) {
+    await db
+      .update(collectiveDids)
+      .set({ encryptedPrivateKey: encryptPrivateKey(pem, hexKey, aad) })
+      .where(and(eq(collectiveDids.tenantId, tenantId), eq(collectiveDids.encryptedPrivateKey, row.encryptedPrivateKey)))
+      .then(() => logger.warn({ tenantId }, "collective private key stored again, encrypted and bound to its tailnet"))
+      .catch((err) => logger.warn({ tenantId, err }, "could not store the collective private key again"));
+  } else if (!hexKey && isPlaintextKey(row.encryptedPrivateKey) && !isLoopbackDeployment && !warnedPlaintextKey) {
+    warnedPlaintextKey = true;
+    logger.warn(
+      "*** A COLLECTIVE PRIVATE KEY IS STORED UNENCRYPTED. Set FEDERATION_KEY_ENCRYPTION_KEY (openssl rand -hex 32) and restart. ***",
+    );
+  }
+  const privateKey = crypto.createPrivateKey(pem);
   return { did: row.did, privateKey, publicKey: crypto.createPublicKey(privateKey) };
 }
 
@@ -643,7 +673,7 @@ export async function initiateOutboundHandshake(
       challenge?.type !== "CHALLENGE" ||
       challenge.collectiveDid !== remoteDid ||
       !isFresh(challenge.timestamp) ||
-      !(await verifyMessage(resolver, remoteDid, challenge))
+      !(await verifyMessage(resolver, remoteDid, challenge, localDid))
     ) {
       logger.warn({ linkId, remoteDid }, "peer returned an invalid CHALLENGE");
       return false;
@@ -667,7 +697,7 @@ export async function initiateOutboundHandshake(
       established.collectiveDid !== remoteDid ||
       typeof established.sessionId !== "string" ||
       !isFresh(established.timestamp) ||
-      !(await verifyMessage(resolver, remoteDid, established))
+      !(await verifyMessage(resolver, remoteDid, established, localDid))
     ) {
       logger.warn({ linkId, remoteDid }, "peer returned an invalid ESTABLISHED");
       return false;
@@ -794,6 +824,7 @@ export async function deliverLinkOutbox(linkId: string): Promise<DeliveryOutcome
     } else {
       const signed = await signMessage(
         { ...entry.message, timestamp: new Date().toISOString() },
+        entry.recipientDid,
         (payload) => signAsCollective(link.localTenantId, payload),
       );
       const result = await sendMessage(entry.brokerUrl, signed, entry.recipientDid);

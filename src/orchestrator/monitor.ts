@@ -17,6 +17,7 @@ import { endExpiredShares, syncTenantAccess } from "../access/sync.js";
 import { logger } from "../logger.js";
 import { sweepWaitingDevices } from "./waiting-devices.js";
 import { isLeader } from "./leader.js";
+import { recheckStoredHandles } from "../identity/stored-handle.js";
 import { notifyRefusedMachines } from "./machine-refusals.js";
 
 /** Boot id of the coordinator whose in-memory state is in sync; null when not synced. */
@@ -185,6 +186,9 @@ export function startHealthMonitor(intervalMs = 60_000): void {
         logger.warn({ err }, "failed to end expired device shares"),
       );
       if (tick % 5 === 0) {
+        await recheckStoredHandles().catch((err) =>
+          logger.warn({ err }, "failed to check stored handles"),
+        );
         // Picks up new members and renamed handles
         await syncAllTenantIdentities().catch((err) =>
           logger.warn({ err }, "failed to sync tenant identities"),

@@ -6,6 +6,8 @@ import {
   validateWebhookUrl,
   deliverWebhook,
   nodeTransport,
+  webhookErrorText,
+  DELIVERY_HEADER,
   SIGNATURE_HEADER,
   EVENT_HEADER,
   TIMESTAMP_HEADER,
@@ -55,8 +57,38 @@ describe("webhook signing", () => {
     });
     expect(r).toEqual({ ok: true, status: 204 });
     const [, headers, body] = transport.mock.calls[0] as unknown as [URL, Record<string, string>, string];
-    expect(JSON.parse(body)).toEqual(payload);
+    // The delivery id is in the signed body and in a header
+    const { delivery_id: deliveryId, ...rest } = JSON.parse(body);
+    expect(rest).toEqual(payload);
+    expect(deliveryId).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
+    expect(headers[DELIVERY_HEADER]).toBe(deliveryId);
     expect(headers[SIGNATURE_HEADER]).toBe(signWebhookBody(body, "s3cret", headers[TIMESTAMP_HEADER]));
+  });
+
+  it("each delivery has its own id", async () => {
+    const transport = vi.fn(async () => ({ status: 204 }));
+    const opts = { allowPrivate: false, transport, resolvesPublic: async () => true };
+    await deliverWebhook("https://hooks.example.com/x", null, payload, opts);
+    await deliverWebhook("https://hooks.example.com/x", null, payload, opts);
+    const ids = transport.mock.calls.map((c) => (c as unknown as [URL, Record<string, string>])[1][DELIVERY_HEADER]);
+    expect(ids[0]).not.toBe(ids[1]);
+  });
+
+  it("reports a coarse reason, never the raw error text", async () => {
+    const fail = (err: Error) =>
+      deliverWebhook("https://hooks.example.com/x", null, payload, {
+        allowPrivate: false,
+        transport: async () => { throw err; },
+        resolvesPublic: async () => true,
+      });
+    const refused = await fail(Object.assign(new Error("connect ECONNREFUSED 10.1.2.3:443"), { code: "ECONNREFUSED" }));
+    expect(refused).toEqual({ ok: false, error: "Webhook delivery failed: unreachable" });
+    expect((await fail(Object.assign(new Error("getaddrinfo ENOTFOUND db.internal"), { code: "ENOTFOUND" }))).error).not.toMatch(/internal|ENOTFOUND/);
+    expect((await fail(new Error("Webhook timed out"))).error).toBe("Webhook delivery failed: timed out");
+    expect((await fail(Object.assign(new Error("self-signed certificate"), { code: "DEPTH_ZERO_SELF_SIGNED_CERT" }))).error).toBe("Webhook delivery failed: TLS error");
+    expect(webhookErrorText(Object.assign(new Error("x"), { code: "ERR_TLS_CERT_ALTNAME_INVALID" }))).toBe("TLS error");
+    expect(webhookErrorText(Object.assign(new Error("x"), { code: "EPRIVATE" }))).toBe("refused by policy");
+    expect(webhookErrorText(new Error("Webhook host is a non-public address"))).toBe("refused by policy");
   });
 
   it("reports redirects as failures (never followed)", async () => {
@@ -96,6 +128,14 @@ describe("webhook URL validation", () => {
     expect(await validateWebhookUrl("http://hooks.example.com/x", { allowPrivate: false })).toMatch(/https/);
     expect(await validateWebhookUrl("ftp://hooks.example.com/x", { allowPrivate: true })).toMatch(/http/);
     expect(await validateWebhookUrl("http://10.0.0.5:8080/x", { allowPrivate: true })).toBeNull();
+  });
+
+  it("allows only port 443 unless private targets are allowed", async () => {
+    const pub = { allowPrivate: false, resolvesPublic: async () => true };
+    expect(await validateWebhookUrl("https://hooks.example.com:8443/x", pub)).toMatch(/port 443/);
+    expect(await validateWebhookUrl("https://hooks.example.com:22/x", pub)).toMatch(/port 443/);
+    expect(await validateWebhookUrl("https://hooks.example.com:443/x", pub)).toBeNull();
+    expect(await validateWebhookUrl("https://hooks.example.com:8443/x", { allowPrivate: true })).toBeNull();
   });
 
   it("rejects credentials and garbage", async () => {

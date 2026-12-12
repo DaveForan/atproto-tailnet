@@ -1,15 +1,16 @@
 # Status memo
 
-Last updated: 2026-12-11. Code at `master` (handle-resolution hardening, on top of `cce8b1c`). CI was red from 2026-11-26 to 2026-12-11 only because `cargo audit` found new advisories; this update fixes them.
+Last updated: 2026-12-11. Code at `master` (red-team fixes of ADR-0043, on top of the handle-resolution hardening). CI was red from 2026-11-26 to 2026-12-11 only because `cargo audit` found new advisories; this update fixes them.
 
 ## Where we are
 
 The single-instance product runs in production. Federation is off and deferred (ADR-0033).
 
-Production (as last known, 2026-12-05): the `relay` container runs `cce8b1c`. The `coordinator` and `app` containers run older code: ADR-0039, ADR-0040, the 8-page dashboard and ADR-0042 are **not deployed yet**. Check on the Droplet before the next deploy.
+Production (as last known, 2026-12-05): the `relay` container runs `cce8b1c`. The `coordinator` and `app` containers run older code: ADR-0039, ADR-0040, the 8-page dashboard, ADR-0042 and ADR-0043 are **not deployed yet**. The relay also needs the ADR-0043 build. Check on the Droplet before the next deploy.
 
 Recent work, newest first:
 
+- **Red-team review of trust boundaries (ADR-0043).** Fixes for the same class of fault as ADR-0042: gateway identity headers (no direct access to web services, WebSocket upgrades only, `X-Tailnet-User-Did`), unique and rechecked handles, one machine for each node key, relay connection limits, pinned proxy addresses, a network check on device sign-in, and deployment hardening. The ADR lists the accepted risks.
 - **Handle resolution against forged DNS (ADR-0042).** A DNS answer for a handle counts only when the Bluesky API or `.well-known` (both TLS) gives the same DID. New compose service `resolver` (Unbound, DNSSEC validation, recursion from the root) for handle TXT lookups. Sign-in uses the same resolver.
 - **Dependency advisories.** snow 0.10.3, serde_json 1.0.157, url 2.5.9. RUSTSEC-2026-0620 (curve25519-dalek AVX-512) is ignored in `coordinator/.cargo/audit.toml`: it needs a nightly build, and we use X25519 only.
 - **Relay and gateway stall fix (`cce8b1c`, deployed to the relay 2026-12-05).** Named services no longer stall under concurrent downloads: two-lane client queues in the relay, write and ping timeouts, Reno in the gateway.
@@ -44,6 +45,7 @@ After the first start: sign in yourself before you share the URL, then connect C
 - Next deploy (ADR-0040): the service refuses to start without `COORDINATOR_URL` and `COORDINATOR_API_KEY` (`docker-compose.coordinator.yml` sets the URL and already requires the key). The `HEADSCALE_*` variables do nothing; remove them from `.env`. `HEADSCALE_NETWORK` is now `FEDERATION_RELAY_NETWORK` and matters only with federation on. API changes: no tenant start/stop, no `device-locks`, no `device-approvals`, no `PUT .../ip-config`, no hibernation setting.
 
 - Next deploy (ADR-0042): a new `resolver` container and `dns` network start. A handle that exists only in DNS, and that the Bluesky API does not know, no longer resolves for invitations; invite by DID.
+- Next deploy (ADR-0043, red-team fixes): a `web: true` service is reachable only at its HTTPS name, not at the tailnet address and port. The gateway adds `X-Tailnet-User-Did`; a service must accept connections from the gateway address only (shown on the Services page). Drizzle migrations `0046` (unique handles; of two accounts with one handle, the older shows its DID) and `0047` run. With a custom `EDGE_SUBNET`, set `CADDY_EDGE_IP` to an address in it. Webhooks work on port 443 only. New recovery codes have 20 characters; old codes stay valid. A device with a node key that another machine holds cannot register. The coordinator and relay images move to Alpine 3.24.
 
 ## Not yet tested live
 
@@ -52,8 +54,8 @@ After the first start: sign in yourself before you share the URL, then connect C
 
 ## Next steps
 
-1. **Deploy the coordinator and app** with `deploy/deploy.sh` (its first real run). This brings ADR-0039 (admission), ADR-0040 (drizzle migration `0045`, destructive for unused data only), the 8-page dashboard, ADR-0042 (`resolver`) and the relay database role. SSH to the Droplet needs a temporary firewall rule for this machine's IP.
-2. **Live checks after it:** a real Bluesky sign-in; admission with a real Tailscale client (a key-registered device waits on Overview); a named service at `<name>.svc.ts.mesotechnics.cloud`; an invitation by handle (ADR-0042 path).
+1. **Deploy the coordinator and app** with `deploy/deploy.sh` (its first real run). This brings ADR-0039 (admission), ADR-0040 (drizzle migration `0045`, destructive for unused data only), the 8-page dashboard, ADR-0042 (`resolver`), ADR-0043 (red-team fixes, migrations `0046` and `0047`) and the relay database role. SSH to the Droplet needs a temporary firewall rule for this machine's IP.
+2. **Live checks after it:** a real Bluesky sign-in; admission with a real Tailscale client (a key-registered device waits on Overview); a named service at `<name>.svc.ts.mesotechnics.cloud`; an invitation by handle (ADR-0042 path); a `web: true` service refuses a direct connection from a peer and shows `X-Tailnet-User-Did` (ADR-0043).
 3. Decide ADR-0041 (end-to-end HTTPS for named services).
 4. Gateway direct paths (ADR-0029 phase 2): built, off unless `GATEWAY_UDP_LISTEN` is set. No real client has confirmed it. It needs one UDP port open.
 5. Resume federation when a second collective needs access (resume criteria in ADR-0033).

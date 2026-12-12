@@ -47,22 +47,49 @@ export async function verifyDetached(
   }
 }
 
+/** Marks a ciphertext that is bound to its row by additional authenticated data. */
+const BOUND_PREFIX = "v2";
+
+/** True when `stored` is the unencrypted (plain base64) form. */
+export function isPlaintextKey(stored: string): boolean {
+  return !stored.includes(":");
+}
+
+/** True when a configured key can give `stored` a stronger form: encrypted and bound. */
+export function storedKeyNeedsUpgrade(stored: string, hexKey?: string): boolean {
+  return !!hexKey && !stored.startsWith(`${BOUND_PREFIX}:`);
+}
+
 /**
- * Encode a PEM private key for the `collective_dids.encrypted_private_key`
- * column. With a 32-byte hex key: AES-256-GCM as `iv:tag:ciphertext` (hex).
- * Without one (dev only): plain base64.
+ * Encode a PEM private key for the `collective_dids.encrypted_private_key` column.
+ * With a 32-byte hex key: AES-256-GCM as `iv:tag:ciphertext` (hex), or `v2:iv:tag:ciphertext` when `aad` is given.
+ * Security: `aad` names the owner row, so a ciphertext copied to another row does not decrypt.
+ * Without a key (dev only): plain base64.
  */
-export function encryptPrivateKey(pem: string, hexKey?: string): string {
+export function encryptPrivateKey(pem: string, hexKey?: string, aad?: string): string {
   if (!hexKey) return Buffer.from(pem).toString("base64");
   const iv = crypto.randomBytes(16);
   const cipher = crypto.createCipheriv("aes-256-gcm", Buffer.from(hexKey, "hex"), iv);
+  if (aad) cipher.setAAD(Buffer.from(aad, "utf8"));
   const encrypted = Buffer.concat([cipher.update(pem, "utf8"), cipher.final()]);
-  return [iv.toString("hex"), cipher.getAuthTag().toString("hex"), encrypted.toString("hex")].join(":");
+  const parts = [iv.toString("hex"), cipher.getAuthTag().toString("hex"), encrypted.toString("hex")];
+  return (aad ? [BOUND_PREFIX, ...parts] : parts).join(":");
 }
 
-/** Inverse of {@link encryptPrivateKey}; the stored form says which mode was used. */
-export function decryptPrivateKey(stored: string, hexKey?: string): string {
-  if (!stored.includes(":")) {
+/**
+ * Inverse of {@link encryptPrivateKey}; the stored form says which mode was used.
+ * Security: with a key configured, the plain form is refused unless `allowPlaintext` is set.
+ * Otherwise a database writer could replace a key without knowing the encryption key.
+ */
+export function decryptPrivateKey(
+  stored: string,
+  hexKey?: string,
+  opts: { aad?: string; allowPlaintext?: boolean } = {},
+): string {
+  if (isPlaintextKey(stored)) {
+    if (hexKey && !opts.allowPlaintext) {
+      throw new Error("Collective private key is not encrypted but FEDERATION_KEY_ENCRYPTION_KEY is set");
+    }
     return Buffer.from(stored, "base64").toString("utf8");
   }
   if (!hexKey) {
@@ -70,24 +97,32 @@ export function decryptPrivateKey(stored: string, hexKey?: string): string {
       "Collective private key is encrypted but FEDERATION_KEY_ENCRYPTION_KEY is not set",
     );
   }
-  const [ivHex, tagHex, encHex] = stored.split(":");
+  const parts = stored.split(":");
+  const bound = parts[0] === BOUND_PREFIX;
+  if (bound && !opts.aad) throw new Error("Collective private key is bound to its owner, and no owner was given");
+  const [ivHex, tagHex, encHex] = bound ? parts.slice(1) : parts;
   const tag = Buffer.from(tagHex ?? "", "hex");
   // Security: a short tag weakens GCM authentication, so only the full 16 bytes are accepted.
   if (tag.length !== GCM_TAG_BYTES) throw new Error("Collective private key has an invalid authentication tag");
   const decipher = crypto.createDecipheriv(
     "aes-256-gcm",
     Buffer.from(hexKey, "hex"),
-    Buffer.from(ivHex, "hex"),
+    Buffer.from(ivHex ?? "", "hex"),
     { authTagLength: GCM_TAG_BYTES },
   );
+  if (bound) decipher.setAAD(Buffer.from(opts.aad!, "utf8"));
   decipher.setAuthTag(tag);
   return Buffer.concat([
-    decipher.update(Buffer.from(encHex, "hex")),
+    decipher.update(Buffer.from(encHex ?? "", "hex")),
     decipher.final(),
   ]).toString("utf8");
 }
 
 /** Load a stored private key as a KeyObject ready for {@link signDetached} / jose. */
-export function loadPrivateKey(stored: string, hexKey?: string): crypto.KeyObject {
-  return crypto.createPrivateKey(decryptPrivateKey(stored, hexKey));
+export function loadPrivateKey(
+  stored: string,
+  hexKey?: string,
+  opts: { aad?: string; allowPlaintext?: boolean } = {},
+): crypto.KeyObject {
+  return crypto.createPrivateKey(decryptPrivateKey(stored, hexKey, opts));
 }

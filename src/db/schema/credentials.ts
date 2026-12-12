@@ -1,6 +1,6 @@
 /** Verifiable credential state: revocations, holder-binding challenges and the service-auth replay cache. */
 
-import { pgTable, uuid, text, timestamp, boolean, uniqueIndex, index } from "drizzle-orm/pg-core";
+import { pgTable, uuid, text, timestamp, boolean, uniqueIndex, index, primaryKey } from "drizzle-orm/pg-core";
 import { tenants } from "./tenancy.js";
 
 export const credentialRevocations = pgTable(
@@ -41,11 +41,15 @@ export const holderBindingChallenges = pgTable(
 export const serviceAuthJtiCache = pgTable(
   "service_auth_jti_cache",
   {
-    jti: text("jti").primaryKey(),
+    jti: text("jti").notNull(),
     issuerDid: text("issuer_did").notNull(),
     audienceDid: text("audience_did").notNull(),
     expiresAt: timestamp("expires_at").notNull(),
     createdAt: timestamp("created_at").defaultNow().notNull(),
   },
-  (t) => [index("service_auth_jti_expires_idx").on(t.expiresAt)],
+  (t) => [
+    // A jti is unique only for its issuer. A key on jti alone lets one issuer use up another issuer's ids.
+    primaryKey({ columns: [t.issuerDid, t.jti] }),
+    index("service_auth_jti_expires_idx").on(t.expiresAt),
+  ],
 );

@@ -30,3 +30,21 @@ describe("trust proxy and secure session cookies", () => {
     expect(await setCookieBehindProxy(0)).toBeNull();
   });
 });
+
+describe("TRUST_PROXY as proxy addresses", () => {
+  it("takes the client address from a listed proxy only", async () => {
+    const seen = async (trust: string) => {
+      const app = express();
+      app.set("trust proxy", trust);
+      app.get("/", (req, res) => { res.json({ ip: req.ip, secure: req.secure }); });
+      const server = app.listen(0, "127.0.0.1");
+      await new Promise((r) => server.once("listening", r));
+      const { port } = server.address() as { port: number };
+      const res = await fetch(`http://127.0.0.1:${port}/`, { headers: { "x-forwarded-for": "203.0.113.9", "x-forwarded-proto": "https" } });
+      server.close();
+      return (await res.json()) as { ip: string; secure: boolean };
+    };
+    expect(await seen("127.0.0.1,10.250.250.2")).toEqual({ ip: "203.0.113.9", secure: true });
+    expect(await seen("10.250.251.250,10.250.250.2")).toEqual({ ip: "127.0.0.1", secure: false });
+  });
+});

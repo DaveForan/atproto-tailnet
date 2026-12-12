@@ -111,7 +111,7 @@ Join request limits:
 | `POST` | `/api/tenants/:id/notifications/read` | *any member* | Mark notifications as read |
 | `POST` | `/api/tenants/:id/notifications/webhook/test` | `manage_settings` | Send a test event to the webhook |
 
-The service creates a notification for each approval request (device, join, service) and for each limit hit. The recipients are the originator and the holders of the matching `approve_*` permission. The optional webhook is a tenant setting (`notificationWebhookUrl` and a secret). Each webhook request has an HMAC-SHA256 signature in the `X-Atproto-Tailnet-Signature` header.
+The service creates a notification for each approval request (device, join, service) and for each limit hit. The recipients are the originator and the holders of the matching `approve_*` permission. The optional webhook is a tenant setting (`notificationWebhookUrl` and a secret). The URL must use https on port 443 and resolve to public addresses (unless the operator sets `WEBHOOK_ALLOW_PRIVATE=true`). When a secret is set, each request has the header `X-Atproto-Tailnet-Signature: sha256=<hex HMAC-SHA256 of "<timestamp>.<raw body>">`, with the timestamp (Unix seconds) in `X-Atproto-Tailnet-Timestamp`. Each delivery has a UUID in `X-Atproto-Tailnet-Delivery` and in the JSON body as `delivery_id`, which the signature covers: a receiver can refuse a delivery id that it saw before. The test endpoint returns `{ok, status?, error?}`; the error is a coarse reason (`unreachable`, `timed out`, `TLS error`, `refused by policy`, or the HTTP status).
 
 ### ACL and networking
 
@@ -291,7 +291,7 @@ The coordinator keeps DERP maps and auto-approvers in memory. The TypeScript ser
 
 These endpoints exist only when `COORD_FEDERATION_ENABLED=true`. They are off by default. The TypeScript service is the authoritative federation endpoint.
 
-All federation endpoints need a `CFP-Recipient` header. The header contains the DID of the target collective.
+All federation endpoints need a `CFP-Recipient` header. The header contains the DID of the target collective. The message signature covers this DID, so a message for another collective is refused.
 
 | Method | Path | Description |
 |--------|------|-------------|

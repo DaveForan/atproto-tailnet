@@ -24,6 +24,7 @@ export function DeviceSignInPage({ id, onDone }: { id: string; onDone: () => voi
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [confirmed, setConfirmed] = useState(false);
+  const [otherNetworkConfirmed, setOtherNetworkConfirmed] = useState(false);
 
   const { invitations, reload } = useSession();
   // Only the answer to the newest request counts: a membership can change while the page is open
@@ -52,7 +53,7 @@ export function DeviceSignInPage({ id, onDone }: { id: string; onDone: () => voi
     setError(null);
     try {
       if (approve) {
-        const r = await deviceAuthService.approve(id, tenantId);
+        const r = await deviceAuthService.approve(id, tenantId, otherNetworkConfirmed);
         setState({ kind: "done", tailnet: r?.tailnet ?? "your tailnet", waiting: r?.status === "waiting_for_approver" });
       } else {
         await deviceAuthService.deny(id);
@@ -103,15 +104,21 @@ export function DeviceSignInPage({ id, onDone }: { id: string; onDone: () => voi
         {state.kind === "ready" && (
           <Card title="Add this device to your tailnet?">
             <dl className="detail-list">
-              <dt>Device</dt>
+              <dt>Device name (reported by the device)</dt>
               <dd>{state.data.device.hostname}</dd>
-              <dt>System</dt>
+              <dt>System (reported by the device)</dt>
               <dd>{state.data.device.os || "unknown"}</dd>
               <dt>Key fingerprint</dt>
               <dd className="mono">{state.data.device.fingerprint}</dd>
             </dl>
             {(state.data.requestedAt || state.data.requesterIp) && (
               <p className="help-text">{requestedLine(state.data)}</p>
+            )}
+            {state.data.sameNetwork !== true && (
+              <p className="notice mt-12" role="alert">
+                <strong>This device is on a different network than you.</strong> Approve only if you started this
+                sign-in yourself.
+              </p>
             )}
             <p className="notice mt-12" role="note">
               <strong>
@@ -155,9 +162,22 @@ export function DeviceSignInPage({ id, onDone }: { id: string; onDone: () => voi
                 <span>I started this sign-in myself on this device, just now.</span>
               </label>
             )}
+            {state.data.tailnets.length > 0 && state.data.sameNetwork !== true && (
+              <label className="check-row mt-12">
+                <input
+                  type="checkbox"
+                  checked={otherNetworkConfirmed}
+                  onChange={(e) => setOtherNetworkConfirmed(e.target.checked)}
+                  required
+                />
+                <span>I know that this device is on a different network than this browser.</span>
+              </label>
+            )}
             {error && <p className="form-error mt-12" role="alert">{error}</p>}
             <div className="btn-group mt-16">
-              <button type="button" disabled={busy || !tenantId || !confirmed} onClick={() => { void answer(true); }}>
+              <button
+                type="button"
+                disabled={busy || !tenantId || !confirmed || (state.data.sameNetwork !== true && !otherNetworkConfirmed)} onClick={() => { void answer(true); }}>
                 {busy ? "Working…" : "Add device"}
               </button>
               <button type="button" className="btn-danger btn-apart" disabled={busy} onClick={() => { void answer(false); }}>Refuse</button>

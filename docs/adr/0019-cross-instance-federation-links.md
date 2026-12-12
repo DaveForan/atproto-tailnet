@@ -73,7 +73,9 @@ migration splits each existing row into its two views.
 
 We added three CFP message types. The sender sends them to the broker of the
 peer. They use the same `CFP-Recipient` addressing and detached-JWS signature
-as the handshake (ADR-0016). Each carries a timestamp and a unique message id:
+as the handshake (ADR-0016). The signature covers the recipient DID, so a
+message for one collective is not valid for another. Each carries a timestamp
+and a unique message id:
 
 | Message | Sent when | Effect on the receiver |
 |---------|-----------|------------------------|

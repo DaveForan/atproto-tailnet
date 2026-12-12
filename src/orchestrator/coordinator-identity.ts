@@ -17,7 +17,7 @@ const MAX_USERS = 10_000;
 
 export interface TenantIdentity {
   tailnet_name: string | null;
-  users: Record<string, { login_name: string; display_name: string }>;
+  users: Record<string, { login_name: string; display_name: string; did: string }>;
 }
 
 const clip = (s: string) => s.slice(0, MAX_TEXT);
@@ -30,7 +30,7 @@ export async function buildTenantIdentity(tenantId: string): Promise<TenantIdent
   if (!tenant) return null;
 
   const members = await db
-    .select({ userId: users.id, handle: users.handle, displayName: users.displayName })
+    .select({ userId: users.id, did: users.did, handle: users.handle, displayName: users.displayName })
     .from(memberships)
     .innerJoin(users, eq(memberships.userId, users.id))
     .where(eq(memberships.tenantId, tenantId))
@@ -39,9 +39,12 @@ export async function buildTenantIdentity(tenantId: string): Promise<TenantIdent
 
   const out: TenantIdentity = { tailnet_name: clip(tenant.name || tenant.slug), users: {} };
   for (const m of members) {
+    // A display name is free text. The handle goes with it, so it cannot pass for another member.
+    const shown = m.displayName?.trim();
     out.users[m.userId] = {
       login_name: clip(m.handle),
-      display_name: clip(m.displayName?.trim() || m.handle),
+      display_name: clip(shown && shown !== m.handle ? `${shown.slice(0, 64)} (${m.handle})` : m.handle),
+      did: clip(m.did),
     };
   }
   return out;

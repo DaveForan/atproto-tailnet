@@ -79,7 +79,7 @@ export function JoinRequestsGroup({ requests, busy, onDecide }: { requests: Join
                 <button
                   type="button"
                   className="btn-sm"
-                  aria-label={`Approve ${jr.requesterDisplayName || jr.requesterHandle}`}
+                  aria-label={`Approve @${jr.requesterHandle}`}
                   onClick={() => onDecide(jr.id, "approve")}
                   disabled={busy}
                 >
@@ -88,7 +88,7 @@ export function JoinRequestsGroup({ requests, busy, onDecide }: { requests: Join
                 <button
                   type="button"
                   className="btn-sm btn-danger"
-                  aria-label={`Reject ${jr.requesterDisplayName || jr.requesterHandle}`}
+                  aria-label={`Reject @${jr.requesterHandle}`}
                   onClick={() => onDecide(jr.id, "reject")}
                   disabled={busy}
                 >

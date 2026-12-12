@@ -108,22 +108,18 @@ export class DIDResolver implements PublicKeyResolver {
   ): Promise<ResolvedKey | null> {
     if (typeof did !== "string" || did.length > MAX_DID_LENGTH) return null;
 
-    const cacheKey = `${did}|${opts?.methodId ?? "*"}|${(opts?.algorithms ?? []).join(",")}`;
-    const cached = this.typedCache.get(cacheKey);
-    if (cached && cached.expiresAt > Date.now()) return cached.resolved;
-
-    // Local collectives always sign with an EdDSA `#signing-key`.
+    // Local collectives always sign with an EdDSA `#signing-key`. Not cached, so rotation and suspension apply at once.
     if (this.localLookup && (!opts?.methodId || opts.methodId === "#signing-key")) {
       const jwk = await this.localLookup(did);
       if (jwk) {
         const key = await importEd25519Jwk(jwk);
-        if (key) {
-          const resolved: ResolvedKey = { key, algorithm: "EdDSA", methodId: "#signing-key" };
-          this.cacheTypedKey(cacheKey, resolved);
-          return resolved;
-        }
+        if (key) return { key, algorithm: "EdDSA", methodId: "#signing-key" };
       }
     }
+
+    const cacheKey = `${did}|${opts?.methodId ?? "*"}|${(opts?.algorithms ?? []).join(",")}`;
+    const cached = this.typedCache.get(cacheKey);
+    if (cached && cached.expiresAt > Date.now()) return cached.resolved;
 
     const doc = await fetchDidDocument(did, { hostCheck: this.hostCheck });
     if (!doc) return null;
@@ -189,17 +185,19 @@ export async function fetchDidDocument(
   let doc: unknown;
   if (did.startsWith("did:web:")) {
     doc = await fetchDidWebJson(did, hostCheck);
-    if (isDocObject(doc) && doc.id !== did) {
-      logger.warn({ did, docId: doc.id }, "did:web document id mismatch");
-      return null;
-    }
   } else if (did.startsWith("did:plc:")) {
     doc = await fetchDidPlcJson(did);
   } else {
     logger.warn({ did }, "unsupported DID method");
     return null;
   }
-  return isDocObject(doc) ? doc : null;
+  if (!isDocObject(doc)) return null;
+  // Security: a document for another DID must not supply this DID's keys.
+  if (doc.id !== did) {
+    logger.warn({ did, docId: doc.id }, "DID document id mismatch");
+    return null;
+  }
+  return doc;
 }
 
 function isDocObject(doc: unknown): doc is DIDDocument {
@@ -284,14 +282,18 @@ async function importEd25519Jwk(jwk: jose.JWK): Promise<VerifyKey | null> {
   }
 }
 
-/** The document's Ed25519 key: assertion/authentication methods first, then any method. JWK only. */
+/**
+ * The document's Ed25519 key for signatures: a method that `assertionMethod` or `authentication` names. JWK only.
+ * Security: other methods (for example key agreement) are not signing keys of the DID.
+ */
 async function extractSigningKey(doc: DIDDocument): Promise<VerifyKey | null> {
   const methods = doc.verificationMethod ?? [];
-  const preferred = (doc.assertionMethod ?? doc.authentication ?? []).map((ref) =>
-    typeof ref === "string" ? methods.find((m) => m.id === ref) : ref,
+  const lists = [doc.assertionMethod, doc.authentication].filter(Array.isArray).flat();
+  const named = lists.map((ref) =>
+    typeof ref === "string" ? methods.find((m) => m?.id === ref || m?.id === `${doc.id}${ref}`) : ref,
   );
 
-  for (const method of [...preferred, ...methods]) {
+  for (const method of named) {
     if (!method?.publicKeyJwk) continue;
     const key = await importEd25519Jwk(method.publicKeyJwk);
     if (key) return key;
@@ -513,6 +515,12 @@ export function guardedLookup(
   });
 }
 
+/**
+ * Agent for requests that use {@link guardedLookup}.
+ * Security: a kept-alive socket of the global agent can come from a request that did not check the address.
+ */
+export const guardedAgent = new https.Agent({ keepAlive: false });
+
 /** Answer of {@link guardedRequest}. The body of a non-2xx answer is discarded. */
 export interface GuardedResponse {
   ok: boolean;
@@ -547,6 +555,7 @@ export function guardedRequest(
           ...(opts.headers ?? {}),
           ...(opts.body !== undefined ? { "Content-Length": String(Buffer.byteLength(opts.body)) } : {}),
         },
+        agent: guardedAgent,
         lookup: guardedLookup as unknown as typeof dns.lookup,
         signal: AbortSignal.timeout(opts.timeoutMs),
         timeout: opts.timeoutMs,

@@ -13,6 +13,7 @@ import {
   OAUTH_SCOPE,
 } from "../auth/atproto.js";
 import { fetchAccountProfile } from "../identity/account.js";
+import { releaseHandleFromOthers } from "../identity/stored-handle.js";
 import { db } from "../db/index.js";
 import { users, memberships } from "../db/schema.js";
 import { logger } from "../logger.js";
@@ -192,7 +193,7 @@ authRouter.get("/auth/callback", async (req, res) => {
 
     // Profile details come from public sources — no account access is used.
     const profile = await fetchAccountProfile(did);
-    const handle = profile.handle ?? user?.handle;
+    const handle = profile.handle?.toLowerCase() ?? user?.handle;
     if (!handle) {
       logger.warn({ did }, "sign-in refused: handle could not be verified");
       if (user) auditSignIn(user.id, "sign_in_failed", { reason: "handle_unverified" });
@@ -211,17 +212,21 @@ authRouter.get("/auth/callback", async (req, res) => {
       return;
     }
 
-    if (!user) {
-      [user] = await db
-        .insert(users)
-        .values({ did, handle, displayName, avatarUrl })
-        .returning();
-    } else {
-      await db
+    // A handle is unique: the account that verifies it now takes it from an account that held it before.
+    const verified = profile.handle ? { handleVerifiedAt: new Date(), handleCheckedAt: new Date() } : {};
+    const existing = user;
+    user = await db.transaction(async (tx) => {
+      if (profile.handle) await releaseHandleFromOthers(tx, did, handle);
+      if (!existing) {
+        const [created] = await tx.insert(users).values({ did, handle, displayName, avatarUrl, ...verified }).returning();
+        return created;
+      }
+      await tx
         .update(users)
-        .set({ handle, displayName, avatarUrl, updatedAt: new Date() })
-        .where(eq(users.id, user.id));
-    }
+        .set({ handle, displayName, avatarUrl, updatedAt: new Date(), ...verified })
+        .where(eq(users.id, existing.id));
+      return existing;
+    });
 
     // A user with no membership gets their own tailnet only if they may create one.
     // Everyone else lands on the dashboard's no-access view (invitations, join request).

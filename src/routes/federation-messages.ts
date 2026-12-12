@@ -1,7 +1,7 @@
 /**
  * @module routes/federation-messages
  * Inbound CFP endpoints (ADR-0016), authenticated by DID signature; `CFP-Recipient` names the collective.
- * Security: signatures cover the JCS form of the body as received, never the Zod output.
+ * Security: signatures cover the JCS form of the body as received plus the recipient DID, never the Zod output.
  */
 
 import express, { Router, type Request, type Response } from "express";
@@ -262,7 +262,7 @@ async function authenticateSessionMessage(
   const authentic =
     remoteDid !== null &&
     isFresh(message.timestamp) &&
-    (await verifyMessage(getResolver(), remoteDid, req.body));
+    (await verifyMessage(getResolver(), remoteDid, req.body, recipient.did));
 
   if (!session || !authentic) {
     res.status(403).json({ error: "Unknown session or invalid signature" });
@@ -555,6 +555,7 @@ async function authenticateLinkMessage(
   req: Request,
   res: Response,
   senderDid: string,
+  recipientDid: string,
   messageId: string,
   timestamp: string,
 ): Promise<boolean> {
@@ -562,7 +563,7 @@ async function authenticateLinkMessage(
     res.status(403).json({ error: "Message timestamp outside accepted window" });
     return false;
   }
-  if (!(await verifyMessage(getResolver(), senderDid, req.body))) {
+  if (!(await verifyMessage(getResolver(), senderDid, req.body, recipientDid))) {
     res.status(403).json({ error: "Invalid signature" });
     return false;
   }
@@ -611,7 +612,7 @@ federationMessagesRouter.post(
       return;
     }
 
-    if (!await authenticateLinkMessage(req, res, msg.collectiveDid, msg.messageId, msg.timestamp)) {
+    if (!await authenticateLinkMessage(req, res, msg.collectiveDid, recipient.did, msg.messageId, msg.timestamp)) {
       return;
     }
 
@@ -682,7 +683,7 @@ federationMessagesRouter.post(
     const recipient = await resolveRecipient(req, res);
     if (!recipient) return;
 
-    if (!await authenticateLinkMessage(req, res, msg.collectiveDid, msg.messageId, msg.timestamp)) {
+    if (!await authenticateLinkMessage(req, res, msg.collectiveDid, recipient.did, msg.messageId, msg.timestamp)) {
       return;
     }
 
@@ -756,7 +757,7 @@ federationMessagesRouter.post(
     const recipient = await resolveRecipient(req, res);
     if (!recipient) return;
 
-    if (!await authenticateLinkMessage(req, res, msg.collectiveDid, msg.messageId, msg.timestamp)) {
+    if (!await authenticateLinkMessage(req, res, msg.collectiveDid, recipient.did, msg.messageId, msg.timestamp)) {
       return;
     }
 
@@ -806,7 +807,7 @@ federationMessagesRouter.post(
     const recipient = await resolveRecipient(req, res);
     if (!recipient) return;
 
-    if (!await authenticateLinkMessage(req, res, msg.collectiveDid, msg.messageId, msg.timestamp)) {
+    if (!await authenticateLinkMessage(req, res, msg.collectiveDid, recipient.did, msg.messageId, msg.timestamp)) {
       return;
     }
 

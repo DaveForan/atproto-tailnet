@@ -11,6 +11,7 @@ export function NewServiceForm({
   devices,
   baseDomain,
   serviceDomain,
+  gatewayAddress,
   httpsServices,
   onCreated,
   onDeviceAdded,
@@ -18,6 +19,7 @@ export function NewServiceForm({
   devices: MyDevice[];
   baseDomain: string;
   serviceDomain: string | null;
+  gatewayAddress: string | null;
   httpsServices: boolean;
   onCreated: () => void;
   /** A device joined from inside this form: the caller reloads its device list. */
@@ -150,7 +152,7 @@ export function NewServiceForm({
             </label>
             <p className="help-text">
               {post.web && post.name
-                ? <>It opens at <span className="mono">https://{post.name}.{domain}</span> inside the tailnet, with a valid certificate. The application gets the name and the device of each visitor in the headers <span className="mono">X-Tailnet-User</span> and <span className="mono">X-Tailnet-Device</span>. It must listen on the tailnet address of the device, not only on localhost.</>
+                ? <>It opens at <span className="mono">https://{post.name}.{domain}</span> inside the tailnet, with a valid certificate. The application gets the account, the name and the device of each visitor in the headers <span className="mono">X-Tailnet-User-Did</span>, <span className="mono">X-Tailnet-User</span> and <span className="mono">X-Tailnet-Device</span>. It must listen on the tailnet address of the device, not only on localhost. It must trust these headers only on connections from the gateway{gatewayAddress ? <> (<span className="mono">{gatewayAddress}</span>)</> : null}, and use the DID, not the name, to decide access.</>
                 : "Needs a name and TCP. Without this, the name points at the device and you add the port yourself."}
             </p>
           </div>

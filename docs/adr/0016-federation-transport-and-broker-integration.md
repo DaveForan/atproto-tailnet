@@ -71,9 +71,16 @@ Authentication uses DID signature verification, not session cookies. These are
 machine-to-machine endpoints between federation brokers. The app mounts them
 ahead of the session/agent-token API stack, with their own rate limit.
 
-The signatures are detached JWS (`{"alg":"EdDSA"}` header) over the message
-without its `signature` field. `src/identity/keys.ts` and
-`src/federation/auth.ts` produce and check them. The code enforces these rules
+The signatures are detached JWS (`{"alg":"EdDSA"}` header) over the RFC 8785
+(JCS) form of the message without its `signature` field, plus one member
+`aud`. `aud` is the DID of the collective that receives the message. It is not
+sent. For a request, `aud` is the DID in the `CFP-Recipient` header. For a
+reply in the HTTP response (CHALLENGE, ESTABLISHED), `aud` is the DID of the
+collective that sent the request. Thus a message for one collective does not
+verify at another collective. A message that transmits an `aud` member is
+refused. The federation descriptor is public and has no `aud`.
+`src/identity/keys.ts` and `src/federation/auth.ts` produce and check the
+signatures. The code enforces these rules
 on top of the ADR-0014 state machine:
 
 - **HELLO**: the broker accepts it only from a collective that has an *active

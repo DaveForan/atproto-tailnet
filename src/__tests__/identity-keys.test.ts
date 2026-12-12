@@ -7,6 +7,8 @@ import {
   encryptPrivateKey,
   decryptPrivateKey,
   loadPrivateKey,
+  isPlaintextKey,
+  storedKeyNeedsUpgrade,
 } from "../identity/keys.js";
 
 const HEX_KEY = "ab".repeat(32);
@@ -65,9 +67,34 @@ describe("private key storage", () => {
     expect(decryptPrivateKey(stored, HEX_KEY)).toBe(pem);
   });
 
-  it("still reads keys stored before an encryption key was configured", () => {
+  it("with a key configured, refuses the plain form unless the caller migrates the row", () => {
     const { pem } = newKey();
-    expect(decryptPrivateKey(encryptPrivateKey(pem), HEX_KEY)).toBe(pem);
+    const plain = encryptPrivateKey(pem);
+    expect(isPlaintextKey(plain)).toBe(true);
+    expect(() => decryptPrivateKey(plain, HEX_KEY)).toThrow(/not encrypted/);
+    expect(() => loadPrivateKey(plain, HEX_KEY)).toThrow(/not encrypted/);
+    expect(decryptPrivateKey(plain, HEX_KEY, { allowPlaintext: true })).toBe(pem);
+  });
+
+  it("binds a ciphertext to its owner: another owner cannot decrypt it", () => {
+    const { pem } = newKey();
+    const stored = encryptPrivateKey(pem, HEX_KEY, "collective-key:t1");
+    expect(stored.startsWith("v2:")).toBe(true);
+    expect(decryptPrivateKey(stored, HEX_KEY, { aad: "collective-key:t1" })).toBe(pem);
+    expect(() => decryptPrivateKey(stored, HEX_KEY, { aad: "collective-key:t2" })).toThrow();
+    expect(() => decryptPrivateKey(stored, HEX_KEY)).toThrow(/owner/);
+    // The bound form does not decrypt as the older unbound form
+    expect(() => decryptPrivateKey(stored.slice(3), HEX_KEY, { aad: "collective-key:t1" })).toThrow();
+  });
+
+  it("still reads an older unbound ciphertext and reports that it needs the stronger form", () => {
+    const { pem } = newKey();
+    const old = encryptPrivateKey(pem, HEX_KEY);
+    expect(decryptPrivateKey(old, HEX_KEY, { aad: "collective-key:t1" })).toBe(pem);
+    expect(storedKeyNeedsUpgrade(old, HEX_KEY)).toBe(true);
+    expect(storedKeyNeedsUpgrade(encryptPrivateKey(pem), HEX_KEY)).toBe(true);
+    expect(storedKeyNeedsUpgrade(encryptPrivateKey(pem, HEX_KEY, "a"), HEX_KEY)).toBe(false);
+    expect(storedKeyNeedsUpgrade(encryptPrivateKey(pem))).toBe(false);
   });
 
   it("fails loudly with a wrong or missing encryption key", () => {

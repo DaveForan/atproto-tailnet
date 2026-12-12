@@ -5,7 +5,7 @@
  */
 
 import { Router, type Request, type Response } from "express";
-import { and, eq, gt, isNull } from "drizzle-orm";
+import { and, eq, gt, inArray, isNull } from "drizzle-orm";
 import { db } from "../db/index.js";
 import { users, trustedDevices, recoveryCodes, deviceTrustRequests } from "../db/schema.js";
 import { requireSession, param } from "./helpers.js";
@@ -21,6 +21,7 @@ import {
   generatePairingCode,
   generateRecoveryCodes,
   hashRecoveryCode,
+  recoveryCodeHashes,
   newChallenge,
   parseDevicePublicKey,
   verifyDeviceSignature,
@@ -197,12 +198,12 @@ deviceTrustRouter.post("/api/device-trust/pending/recover", async (req, res) => 
   const pending = requirePending(req, res);
   if (!pending) return;
   const code = (req.body ?? {}).code;
-  const hash = typeof code === "string" && code.length <= 64 ? hashRecoveryCode(code) : null;
-  const used = hash
+  const hashes = typeof code === "string" && code.length <= 64 ? recoveryCodeHashes(code) : null;
+  const used = hashes
     ? await db
         .update(recoveryCodes)
         .set({ usedAt: new Date() })
-        .where(and(eq(recoveryCodes.userId, pending.userId), eq(recoveryCodes.codeHash, hash), isNull(recoveryCodes.usedAt)))
+        .where(and(eq(recoveryCodes.userId, pending.userId), inArray(recoveryCodes.codeHash, hashes), isNull(recoveryCodes.usedAt)))
         .returning({ id: recoveryCodes.id })
     : [];
   if (used.length === 0) {

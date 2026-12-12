@@ -17,9 +17,11 @@ export interface InstanceSettings {
   defaultTailnetId: string | null;
 }
 
-/** True when `did` is listed in OPERATOR_DIDS. */
+const operatorDids = new Set(config.operatorDids.map(normalizeAccountDid));
+
+/** True when `did` is listed in OPERATOR_DIDS. The did:web host case does not matter. */
 export function isOperatorDid(did: string | null | undefined): boolean {
-  return Boolean(did) && config.operatorDids.includes(did!);
+  return Boolean(did) && operatorDids.has(normalizeAccountDid(did!));
 }
 
 /** Reads the settings singleton (row id = 1, created by migration 0026). */

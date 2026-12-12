@@ -153,7 +153,7 @@ export function VerifyDevicePage() {
                   className="mono"
                   autoComplete="off"
                   spellCheck={false}
-                  placeholder="XXXXX-XXXXX"
+                  placeholder="XXXXX-XXXXX-XXXXX-XXXXX"
                   value={code}
                   onChange={(e) => setCode(e.target.value)}
                   aria-describedby="recovery-code-help"

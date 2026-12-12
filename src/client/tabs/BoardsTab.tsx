@@ -19,7 +19,7 @@ import { PendingPostsCard } from "./boards/PendingPostsCard";
 interface BoardsData {
   devices: { devices: MyDevice[] };
   publicBoard: { posts: PublicPost[] };
-  mine: { baseDomain: string; httpsServices: boolean; serviceDomain: string | null; posts: MyPost[] };
+  mine: { baseDomain: string; httpsServices: boolean; serviceDomain: string | null; gatewayAddress?: string | null; posts: MyPost[] };
   mode: { mode: "open" | "member"; canEdit: boolean };
   board: { text: string; canEdit: boolean; address: string };
   children: { tailnets: ChildBoard[] };
@@ -89,7 +89,7 @@ export function BoardsTab() {
                     ? "A private service is for your own devices. A public service shows on the board after an approver accepts it."
                     : "A private service is for your own devices. A public service shows on the board immediately."}
               </p>
-              <NewServiceForm devices={data.devices.devices} baseDomain={data.mine.baseDomain} serviceDomain={data.mine.serviceDomain} httpsServices={data.mine.httpsServices} onCreated={changed} onDeviceAdded={() => { void reload(); }} />
+              <NewServiceForm devices={data.devices.devices} baseDomain={data.mine.baseDomain} serviceDomain={data.mine.serviceDomain} gatewayAddress={data.mine.gatewayAddress ?? null} httpsServices={data.mine.httpsServices} onCreated={changed} onDeviceAdded={() => { void reload(); }} />
             </Card>
           </>
         ) : open?.id === "queue" ? (

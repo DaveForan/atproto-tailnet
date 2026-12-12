@@ -44,16 +44,17 @@ function chain(op: string, table?: string): unknown {
   return { results, writes, chain, tableName };
 });
 
-vi.mock("../db/index.js", () => ({
-  db: {
+vi.mock("../db/index.js", () => {
+  const db = {
     select: () => chain("select"),
     selectDistinctOn: () => chain("select"),
     insert: (t: unknown) => chain("insert", tableName(t)),
     update: (t: unknown) => chain("update", tableName(t)),
     delete: (t: unknown) => chain("delete", tableName(t)),
-  },
-  pool: { connect: async () => ({ query: async () => ({ rows: [] }), release: () => {} }) },
-}));
+    transaction: async (fn: (tx: unknown) => unknown) => fn(db),
+  };
+  return { db, pool: { connect: async () => ({ query: async () => ({ rows: [] }), release: () => {} }) } };
+});
 
 const { removeMemberCascade, revokeMemberAccess, oauthCallback, setSuspended } = vi.hoisted(() => ({
   setSuspended: vi.fn(async (_coordinatorTenantId: string, _suspended: boolean) => {}),
@@ -215,6 +216,7 @@ describe("auth callback", () => {
     oauthCallback.mockResolvedValue({ session: { did: "did:plc:stranger", signOut }, state: "nonce-1" });
     results.push(
       [], // users by did → new user
+      [], // the handle is taken from any other account
       [{ id: "u-new", did: "did:plc:stranger", handle: "stranger.test", disabledAt: null }], // insert returning
       [], // memberships → none
       [], // tailnet_creators → not a creator
@@ -224,6 +226,7 @@ describe("auth callback", () => {
     expect(r.location).toBe("/");
     expect(writes.some((w) => w.table === "tenants" && w.op === "insert")).toBe(false);
     expect(writes.some((w) => w.table === "memberships")).toBe(false);
+    expect(writes.some((w) => w.table === "users" && w.op === "update")).toBe(true);
     // Identification only: the OAuth tokens are revoked as soon as the DID is known
     expect(signOut).toHaveBeenCalledTimes(1);
     const audit = writes.find((w) => w.op === "insert" && w.table === "audit_logs")?.arg as Record<string, unknown>;

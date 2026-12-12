@@ -94,6 +94,19 @@ function isLoopbackHost(hostname: string): boolean {
   return LOOPBACK_HOSTS.has(hostname);
 }
 
+/**
+ * True when a client with this redirect may ask for the operator scope: a Claude host, or loopback.
+ * Security: any site can register a client, so another redirect host must never see the option.
+ */
+export function operatorScopeRedirect(redirectUri: string): boolean {
+  try {
+    const u = new URL(redirectUri);
+    return isLoopbackHost(u.hostname) || (u.protocol === "https:" && TRUSTED_NAME_HOSTS.has(u.hostname));
+  } catch {
+    return false;
+  }
+}
+
 /** Throws InvalidClientMetadataError unless `uri` is https, or http on a loopback host. */
 export function validateRedirectUri(uri: string): void {
   if (typeof uri !== "string" || uri.length > MAX_URI_LENGTH) {
@@ -275,7 +288,7 @@ export class TailnetOAuthProvider implements OAuthServerProvider {
       state: params.state,
       scopes: params.scopes ?? [],
       resource,
-      operatorEligible: this.isOperatorDid(user.did),
+      operatorEligible: this.isOperatorDid(user.did) && operatorScopeRedirect(params.redirectUri),
       expiresAt: now + CONSENT_TTL_MS,
     };
     req.session.mcpPendingAuthz = pending;

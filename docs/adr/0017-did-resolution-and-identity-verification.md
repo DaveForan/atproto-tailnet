@@ -86,6 +86,12 @@ obtain the public key of the issuer. Then it calls `verifyCredential()`.
 The result also reports `revoked: true` when the issuer that this instance
 hosts has revoked the credential.
 
+The result has two separate answers. `valid` means that the key of the issuer
+DID signed the credential. It does not mean that the issuer is trustworthy:
+anyone can publish a DID and sign with it. `trustedIssuer` is `true` only when
+the issuer is a collective DID that this instance hosts. A relying party must
+check both, or check the `issuer` field against its own list.
+
 ### 4. Holder binding verification endpoint
 
 We added `POST /api/tenants/:tenantId/credentials/challenge/verify`. It

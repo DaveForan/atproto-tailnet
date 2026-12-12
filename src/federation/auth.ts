@@ -14,45 +14,83 @@ import { canonicalize } from "./jcs.js";
 /** Reject signed messages whose timestamp is further than this from now. */
 export const MAX_MESSAGE_SKEW_MS = 5 * 60 * 1000;
 
+/** Member that carries the audience DID in the signed bytes. It is never sent. */
+export const AUDIENCE_MEMBER = "aud";
+
+function withoutSignature(message: object): Record<string, unknown> {
+  const { signature: _omit, ...rest } = message as Record<string, unknown>;
+  return rest;
+}
+
 /**
- * Bytes a CFP signature covers: the RFC 8785 (JCS) form of the message without `signature`.
+ * Bytes a CFP signature covers: the RFC 8785 (JCS) form of the message without `signature`, plus `aud`.
+ * `aud` is the DID of the collective that receives the message. Each side derives it.
+ * Security: a message for one collective does not verify at another collective.
  * It covers every transmitted member, unknown ones too. Wire key order is irrelevant.
  * Rust computes the same bytes; `coordinator/crates/coord-federation/tests/fixtures/cfp_vectors.json` pins both.
  */
-export function signedPayload(message: object): string {
-  const { signature: _omit, ...rest } = message as Record<string, unknown>;
-  return canonicalize(rest);
+export function signedPayload(message: object, audienceDid: string): string {
+  if (!audienceDid) throw new Error("CFP audience is empty");
+  const rest = withoutSignature(message);
+  // A transmitted `aud` would not be covered by the signature.
+  if (Object.hasOwn(rest, AUDIENCE_MEMBER)) throw new Error("CFP message has an aud member");
+  return canonicalize({ ...rest, [AUDIENCE_MEMBER]: audienceDid });
+}
+
+/** Bytes the signature of a federation descriptor covers. The descriptor is public and has no audience. */
+export function descriptorPayload(descriptor: object): string {
+  return canonicalize(withoutSignature(descriptor));
 }
 
 /** Sign a message that has no `signature` yet and return it with one appended. */
 export async function signMessage<T extends object>(
   message: T,
+  audienceDid: string,
   sign: (payload: string) => Promise<string>,
 ): Promise<T & { signature: string }> {
-  const signature = await sign(signedPayload(message));
+  const signature = await sign(signedPayload(message, audienceDid));
   return { ...message, signature };
 }
 
-/**
- * True when `message.signature` is `did`'s signature over the rest of the message.
- * Pass the message as received (`req.body`), never a schema-parsed copy that may drop members.
- */
-export async function verifyMessage(
+async function verifyPayload(
   resolver: PublicKeyResolver,
   did: string,
   message: object,
+  payloadOf: (message: object) => string,
 ): Promise<boolean> {
   const { signature } = message as { signature?: unknown };
   if (typeof signature !== "string" || !signature) return false;
   let payload: string;
   try {
-    payload = signedPayload(message);
+    payload = payloadOf(message);
   } catch {
     return false;
   }
   const publicKey = await resolver.resolve(did);
   if (!publicKey) return false;
   return verifyDetached(publicKey, payload, signature);
+}
+
+/**
+ * True when `message.signature` is `did`'s signature over the message for `audienceDid`.
+ * Pass the message as received (`req.body`), never a schema-parsed copy that may drop members.
+ */
+export async function verifyMessage(
+  resolver: PublicKeyResolver,
+  did: string,
+  message: object,
+  audienceDid: string,
+): Promise<boolean> {
+  return verifyPayload(resolver, did, message, (m) => signedPayload(m, audienceDid));
+}
+
+/** True when `descriptor.signature` is `did`'s signature over {@link descriptorPayload}. */
+export async function verifyDescriptor(
+  resolver: PublicKeyResolver,
+  did: string,
+  descriptor: object,
+): Promise<boolean> {
+  return verifyPayload(resolver, did, descriptor, descriptorPayload);
 }
 
 /** Signing payload of a route announcement's `originSignature`. */
