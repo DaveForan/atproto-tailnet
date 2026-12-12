@@ -6,7 +6,7 @@ Last updated: 2026-12-11. Code at `master` (red-team fixes of ADR-0043, on top o
 
 The single-instance product runs in production. Federation is off and deferred (ADR-0033).
 
-Production (as last known, 2026-12-05): the `relay` container runs `cce8b1c`. The `coordinator` and `app` containers run older code: ADR-0039, ADR-0040, the 8-page dashboard, ADR-0042 and ADR-0043 are **not deployed yet**. The relay also needs the ADR-0043 build. Check on the Droplet before the next deploy.
+Production (2026-12-12): all containers run `b43bd4d`, deployed with `deploy/deploy.sh`. This includes ADR-0039 to ADR-0043 and ADR-0041 phase 1. The coordinator reports `private_service_domain: svc.internal`. The first device-mode service (`pilot`, with client certificates) answers through the production tailnet from the userspace Linux client.
 
 Recent work, newest first:
 
@@ -33,7 +33,7 @@ You need:
 
 After the first start: sign in yourself before you share the URL, then connect Claude to `https://<APP_DOMAIN>/mcp`.
 
-## Behaviour changes to expect on first deploy
+## Behaviour changes of the deploys (all applied 2026-12-12)
 
 - Everyone is signed out once (old sessions have no start time).
 - Boards are off by default. An admin must turn the board on before public posts work.
@@ -50,14 +50,13 @@ After the first start: sign in yourself before you share the URL, then connect C
 ## Not yet tested live
 
 - A real Bluesky sign-in in production.
-- Named services at the new `svc` addresses with a real client outside the test stack.
-- Device-mode HTTPS on macOS, iOS, Android and Windows (Linux clients, kernel and userspace, pass in `scripts/e2e-device-https.sh`).
+- Device-mode HTTPS on macOS, iOS, Android and Windows, and in browsers with DNS over HTTPS or Private DNS. Linux clients pass (`scripts/e2e-device-https.sh`, and the userspace client in production).
 
 ## Next steps
 
-1. **Deploy the coordinator and app** with `deploy/deploy.sh` (its first real run). This brings ADR-0039 (admission), ADR-0040 (drizzle migration `0045`, destructive for unused data only), the 8-page dashboard, ADR-0042 (`resolver`), ADR-0043 (red-team fixes, migrations `0046` and `0047`) and the relay database role. SSH to the Droplet needs a temporary firewall rule for this machine's IP.
-2. **Live checks after it:** a real Bluesky sign-in; admission with a real Tailscale client (a key-registered device waits on Overview); a named service at `<name>.svc.ts.mesotechnics.cloud`; an invitation by handle (ADR-0042 path); a `web: true` service refuses a direct connection from a peer and shows `X-Tailnet-User-Did` (ADR-0043).
-3. ADR-0041 after the deploy: test a `device` mode service with real clients (macOS, Android, the userspace Linux client), then move `local-pilot` to it. Deploy the coordinator before the app, and do not roll the coordinator back while a device-mode service exists.
+1. **Live checks:** a real Bluesky sign-in (the deploy signed everyone out); admission with a real Tailscale client (a key-registered device waits on Overview); an invitation by handle (ADR-0042 path).
+2. **Finish the move of `local-pilot`:** install the CA certificate and a client certificate on the phone and the MacBook, open `https://pilot.svc.internal:8788`, then remove the gateway post `local-pilot`.
+3. Deploys: `DEPLOY_HOST=<ssh alias> sh deploy/deploy.sh`. SSH to the Droplet needs a temporary firewall rule for this machine's IP. Do not roll the coordinator back while a device-mode service exists.
 4. Gateway direct paths (ADR-0029 phase 2): built, off unless `GATEWAY_UDP_LISTEN` is set. No real client has confirmed it. It needs one UDP port open.
 5. Resume federation when a second collective needs access (resume criteria in ADR-0033).
 6. Waiting on upstream: `crypto_box` on curve25519-dalek 5 (then drop the audit ignore); the @atproto packages still bundle zod 3.
