@@ -2,6 +2,7 @@ pub mod access;
 pub mod clock;
 pub mod dns;
 pub mod lock;
+pub mod net;
 pub mod relay;
 pub mod signin;
 pub mod types;

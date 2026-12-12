@@ -124,7 +124,11 @@ impl NetmapService {
         let access = self.store.get_tenant_access(tenant_id).await;
         // Security: only the owner puts a device under the tenant's open policy (ADR-0036).
         // Every other device keeps the member view, whatever the tenant's mode is.
-        let self_open = access.is_open_for(detail.attrs.owner.as_deref());
+        let gateway = self.gateways.get(tenant_id);
+        // Security: the gateway has no owner, but it is never an open device.
+        // Its key is in the relay process (ADR-0038), so it gets only the service rules.
+        let open = |id: i64, owner: Option<&str>| Some(id) != gateway && access.is_open_for(owner);
+        let self_open = open(node_id.as_i64(), detail.attrs.owner.as_deref());
         let children = self.store.get_child_tenants(tenant_id).await;
         // The member view is tenant-scoped: child tenants' devices never show through it.
         let all_peers = if children.is_empty() || !self_open {
@@ -132,7 +136,6 @@ impl NetmapService {
         } else {
             self.store.get_peers_with_children(tenant_id, node_id).await
         };
-        let gateway = self.gateways.get(tenant_id);
         // HTTPS services open only two paths: viewers to the gateway, and the gateway to the published port.
         // These rules hold in both modes, so an ACL policy cannot block a published service.
         let mut rules = access.rules.clone();
@@ -146,11 +149,17 @@ impl NetmapService {
             let linked: std::collections::HashSet<i64> = view.peers.iter().map(|p| p.node_id.as_i64()).collect();
             let peers = all_peers
                 .iter()
-                .filter(|p| access.is_open_for(p.owner.as_deref()) || linked.contains(&p.node_id.as_i64()))
+                .filter(|p| open(p.node_id.as_i64(), p.owner.as_deref()) || linked.contains(&p.node_id.as_i64()))
                 .cloned()
                 .collect();
-            // The tenant's ACL policy, or allow-all. Then what the rules open.
-            let mut filter = self.acl.filter_rules_for_node(tenant_id, node_id, &ipv4.to_string());
+            // The tenant's ACL policy, or allow-all, for open peers only. Then what the rules open.
+            // A peer that a rule links gets the ports of that rule, not the open policy.
+            let open_sources: Vec<String> = all_peers
+                .iter()
+                .filter(|p| open(p.node_id.as_i64(), p.owner.as_deref()))
+                .flat_map(|p| p.allowed_ips.iter().filter(|ip| !is_default_route(ip)).cloned())
+                .collect();
+            let mut filter = open_sources_only(self.acl.filter_rules_for_node(tenant_id, node_id, &ipv4.to_string()), &open_sources);
             filter.extend(view.filter);
             (peers, filter)
         } else {
@@ -282,4 +291,22 @@ fn peer_info_to_map_node(p: &coord_core::PeerInfo, home_region: i32, dns: &coord
         machine_authorized: Some(true),
         key_expiry: None,
     }
+}
+
+fn is_default_route(prefix: &str) -> bool {
+    prefix == "0.0.0.0/0" || prefix == "::/0"
+}
+
+/// Replaces the source `*` of each rule with `sources`. A rule with no source left is dropped.
+fn open_sources_only(filter: Vec<FilterRule>, sources: &[String]) -> Vec<FilterRule> {
+    filter
+        .into_iter()
+        .filter_map(|mut rule| {
+            if rule.src_ips.iter().any(|s| s == "*") {
+                rule.src_ips.retain(|s| s != "*");
+                rule.src_ips.extend(sources.iter().cloned());
+            }
+            (!rule.src_ips.is_empty()).then_some(rule)
+        })
+        .collect()
 }

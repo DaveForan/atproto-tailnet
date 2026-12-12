@@ -446,11 +446,12 @@ impl PgStore {
             .await
             .map_err(db)?;
         if let Some(ip) = requester_ip {
-            let from_ip: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM coord_sign_ins WHERE requester_ip = $1")
-                .bind(ip)
-                .fetch_one(&mut *tx)
+            // An IPv6 /64 is one client, so the count is not a text match. The table holds few rows.
+            let stored: Vec<String> = sqlx::query_scalar("SELECT requester_ip FROM coord_sign_ins WHERE requester_ip IS NOT NULL")
+                .fetch_all(&mut *tx)
                 .await
                 .map_err(db)?;
+            let from_ip = coord_core::net::count_same_client(stored.iter().map(String::as_str), ip);
             if from_ip >= limits.per_ip {
                 tx.commit().await.map_err(db)?;
                 return Ok(coord_core::SignInStart::TooManyFromAddress);
@@ -1203,9 +1204,10 @@ impl PgStore {
         id.map(NodeId::new)
     }
 
+    /// The oldest node with this key. A later copy of the key never replaces its first holder.
     pub async fn get_node_by_node_key(&self, node_key: &[u8; 32]) -> Option<NodeId> {
         let id: Option<i64> = sqlx::query_scalar(
-            "SELECT id FROM coord_nodes WHERE node_key = $1 LIMIT 1"
+            "SELECT id FROM coord_nodes WHERE node_key = $1 ORDER BY id LIMIT 1"
         )
             .bind(&node_key[..])
             .fetch_optional(&self.pool)

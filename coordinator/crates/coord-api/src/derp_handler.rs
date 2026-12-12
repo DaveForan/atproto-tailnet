@@ -69,10 +69,19 @@ pub async fn derp_handler(State(state): State<Arc<CoordinatorState>>, req: Reque
         .get::<axum::extract::ConnectInfo<std::net::SocketAddr>>()
         .map(|c| c.0.ip());
     let client_ip = state.trusted_proxies.client_ip(peer, req.headers());
+    // Security: one address cannot hold all relay slots. The count starts before the handshake.
+    let permit = match client_ip {
+        Some(ip) => match state.relay_per_ip.try_acquire(ip) {
+            Some(permit) => Some(permit),
+            None => return (StatusCode::TOO_MANY_REQUESTS, "too many relay connections from this address").into_response(),
+        },
+        None => None,
+    };
     let relay = state.relay.clone();
     let public_key = hex::encode(relay.public_key());
     let on_upgrade = hyper::upgrade::on(req);
     tokio::spawn(async move {
+        let _permit = permit;
         match on_upgrade.await {
             Ok(upgraded) => match relay.serve_conn(hyper_util::rt::TokioIo::new(upgraded)).await {
                 Err(DerpError::NotAdmitted) => {

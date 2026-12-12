@@ -20,6 +20,9 @@ pub struct UserIdentity {
     pub login_name: String,
     #[serde(default)]
     pub display_name: String,
+    /// The account's DID. Empty when the service did not send it.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub did: String,
 }
 
 /// Per-tenant names shown in Tailscale clients.
@@ -59,7 +62,8 @@ impl TenantIdentity {
                 return Err("login_name is required");
             }
             let display_name = clean(&u.display_name)?;
-            users.insert(owner, UserIdentity { login_name, display_name });
+            let did = clean(&u.did)?;
+            users.insert(owner, UserIdentity { login_name, display_name, did });
         }
         self.users = users;
         Ok(self)
@@ -150,7 +154,7 @@ mod identity_tests {
     #[test]
     fn sanitized_strips_control_chars_and_blank_names() {
         let mut users = std::collections::BTreeMap::new();
-        users.insert("u".into(), UserIdentity { login_name: " al\u{7}ice ".into(), display_name: "A\nB".into() });
+        users.insert("u".into(), UserIdentity { login_name: " al\u{7}ice ".into(), display_name: "A\nB".into(), did: String::new() });
         let id = TenantIdentity { tailnet_name: Some("  ".into()), users }.sanitized().unwrap();
         assert_eq!(id.tailnet_name, None);
         assert_eq!(id.users["u"].login_name, "alice");

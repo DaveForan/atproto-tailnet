@@ -118,6 +118,8 @@ pub enum DerpError {
     Idle,
     #[error("client stopped reading")]
     WriteTimeout,
+    #[error("a newer connection took over this key")]
+    Replaced,
     #[error(transparent)]
     Io(#[from] std::io::Error),
 }
@@ -294,6 +296,8 @@ struct Client {
     scope: RwLock<Scope>,
     /// An in-process client (the gateway). It has no connection to close.
     local: bool,
+    /// Set when a newer connection takes over the key. One key holds one connection slot.
+    replaced: tokio::sync::Notify,
     /// The client said that it answers pings. Only such a client can be found silent.
     can_ack_pings: bool,
     /// Asks the writer for a ping. The ping is not queued, because a full queue must not drop it.
@@ -389,6 +393,7 @@ impl DerpServer {
             key,
             scope: RwLock::new(scope),
             local: true,
+            replaced: tokio::sync::Notify::new(),
             can_ack_pings: false,
             ping_due: AtomicBool::new(false),
             unanswered_since: Mutex::new(None),
@@ -461,18 +466,19 @@ impl DerpServer {
             key,
             scope: RwLock::new(scope),
             local: false,
+            replaced: tokio::sync::Notify::new(),
             can_ack_pings,
             ping_due: AtomicBool::new(false),
             unanswered_since: Mutex::new(None),
             queue: SendQueue::new(self.config.send_queue_depth, self.config.local_sender_queue_depth, self.dropped.clone()),
             senders: Mutex::new(HashSet::new()),
         });
-        // The newest connection for a key becomes the active one. An older
-        // connection keeps running but no longer receives packets.
-        self.clients
-            .write()
-            .unwrap_or_else(|e| e.into_inner())
-            .insert(key, client.clone());
+        // The newest connection for a key becomes the active one, and the older one closes.
+        // Otherwise one admitted key could hold every connection slot.
+        let older = self.clients.write().unwrap_or_else(|e| e.into_inner()).insert(key, client.clone());
+        if let Some(older) = older.filter(|o| !o.local) {
+            older.replaced.notify_one();
+        }
         debug!(node = %hex::encode(&key[..8]), "derp client connected");
 
         // The watch runs beside the writer: a client that stops reading cannot stop the checks.
@@ -480,6 +486,7 @@ impl DerpServer {
             r = self.read_loop(&client, &mut r) => r,
             w = self.write_loop(&client, &mut w) => w,
             c = self.watch_loop(&client) => c,
+            _ = client.replaced.notified() => Err(DerpError::Replaced),
         };
         client.queue.close();
         self.unregister(&client);
@@ -1077,10 +1084,14 @@ mod tests {
 
         a.send(b_new.key, b"for the new one").await;
         assert_eq!(&b_new.recv().await.1[32..], b"for the new one");
-        b_old.expect_silence().await;
+
+        // The relay closes the old connection, so one key cannot hold many connection slots
+        let mut rest = Vec::new();
+        let closed = tokio::time::timeout(Duration::from_secs(2), b_old.io.read_to_end(&mut rest)).await;
+        assert!(closed.is_ok(), "the old connection is closed");
+        assert_eq!(s.conns.available_permits(), s.config.max_clients - 2, "and its slot is free");
 
         // The old connection ending must not unregister the new one
-        drop(b_old);
         tokio::time::sleep(Duration::from_millis(50)).await;
         assert_eq!(s.connected_clients(), 2);
     }

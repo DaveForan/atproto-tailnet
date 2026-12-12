@@ -59,7 +59,7 @@ impl Services for OneService {
         if caller != VIEWER || !self.allowed.load(Ordering::SeqCst) {
             return Err(Denied::NotFound);
         }
-        Ok(Route { target: SocketAddrV4::new(APP_DEVICE, port), user: "alice.example.com".into(), device: "alice-phone".into() })
+        Ok(Route { target: SocketAddrV4::new(APP_DEVICE, port), user: "alice.example.com".into(), user_did: Some("did:plc:alice".into()), device: "alice-phone".into() })
     }
 }
 
@@ -164,8 +164,8 @@ async fn world_with(limits: Limits) -> World {
                     head.push(byte[0]);
                 }
                 let head = String::from_utf8_lossy(&head).to_ascii_lowercase();
-                assert!(head.contains("upgrade: echo") && head.contains("x-tailnet-user: alice.example.com"), "{head}");
-                stream.write_all(b"HTTP/1.1 101 Switching Protocols\r\nConnection: upgrade\r\nUpgrade: echo\r\n\r\n").await.unwrap();
+                assert!(head.contains("upgrade: websocket") && head.contains("x-tailnet-user: alice.example.com"), "{head}");
+                stream.write_all(b"HTTP/1.1 101 Switching Protocols\r\nConnection: upgrade\r\nUpgrade: websocket\r\n\r\n").await.unwrap();
                 let mut buf = [0u8; 256];
                 while let Ok(n) = stream.read(&mut buf).await {
                     if n == 0 || stream.write_all(&buf[..n]).await.is_err() {
@@ -246,6 +246,27 @@ async fn a_caller_cannot_forge_identity_headers_and_a_body_arrives_whole() {
 }
 
 #[tokio::test]
+async fn an_upgrade_that_is_not_websocket_is_an_ordinary_request() {
+    let w = world().await;
+    let name = "food-app.ts.example.com";
+    let req = Request::builder()
+        .uri("/")
+        .header("host", name)
+        .header("connection", "Upgrade, HTTP2-Settings")
+        .header("upgrade", "h2c")
+        .header("http2-settings", "AAMAAABkAAQAoAAAAAIAAAAA")
+        .body(Full::new(Bytes::new()))
+        .unwrap();
+    let (status, _, answer) = request(&w, &w.viewer, name, req).await.unwrap();
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(answer, b"hello from food-app, 0 bytes", "the application sees no upgrade");
+    let seen = w.seen.lock().unwrap().clone();
+    let (_, _, got, _) = &seen[0];
+    assert!(!got.iter().any(|(n, _)| n == "upgrade" || n == "http2-settings"), "{got:?}");
+    assert!(got.iter().any(|(n, v)| n == "x-tailnet-user-did" && v == "did:plc:alice"), "{got:?}");
+}
+
+#[tokio::test]
 async fn an_unknown_name_and_a_device_that_may_not_see_the_service_get_the_same_answer() {
     let w = world().await;
     let unknown = "no-such.ts.example.com";
@@ -284,7 +305,7 @@ async fn an_upgraded_connection_carries_bytes_both_ways() {
     let name = "chat.ts.example.com";
     let tcp = w.viewer.connect(SocketAddrV4::new(GATEWAY, 443)).await.unwrap();
     let mut tls = w.connector.connect(ServerName::try_from(name).unwrap(), tcp).await.unwrap();
-    tls.write_all(format!("GET /socket HTTP/1.1\r\nHost: {name}\r\nConnection: Upgrade\r\nUpgrade: echo\r\n\r\n").as_bytes()).await.unwrap();
+    tls.write_all(format!("GET /socket HTTP/1.1\r\nHost: {name}\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\n").as_bytes()).await.unwrap();
     let mut head = Vec::new();
     let mut byte = [0u8; 1];
     while !head.ends_with(b"\r\n\r\n") {
@@ -293,7 +314,7 @@ async fn an_upgraded_connection_carries_bytes_both_ways() {
     }
     let head = String::from_utf8_lossy(&head).to_ascii_lowercase();
     assert!(head.starts_with("http/1.1 101"), "{head}");
-    assert!(head.contains("upgrade: echo"), "{head}");
+    assert!(head.contains("upgrade: websocket"), "{head}");
     for message in [&b"ping"[..], &b"a second message"[..]] {
         tls.write_all(message).await.unwrap();
         let mut back = vec![0u8; message.len()];
@@ -352,7 +373,7 @@ async fn open_chat(w: &World) -> tokio_rustls::client::TlsStream<tokio::io::Dupl
     let name = "chat.ts.example.com";
     let tcp = w.viewer.connect(SocketAddrV4::new(GATEWAY, 443)).await.unwrap();
     let mut tls = w.connector.connect(ServerName::try_from(name).unwrap(), tcp).await.unwrap();
-    tls.write_all(format!("GET /socket HTTP/1.1\r\nHost: {name}\r\nConnection: Upgrade\r\nUpgrade: echo\r\n\r\n").as_bytes()).await.unwrap();
+    tls.write_all(format!("GET /socket HTTP/1.1\r\nHost: {name}\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\n").as_bytes()).await.unwrap();
     let mut head = Vec::new();
     let mut byte = [0u8; 1];
     while !head.ends_with(b"\r\n\r\n") {

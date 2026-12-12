@@ -24,6 +24,16 @@ pub async fn handle_register(
     let node_key_bytes = coord_core::keys::parse_node_key(&req.node_key)?;
     let advertised = advertised_routes_from(req.hostinfo.as_ref());
 
+    // Security: a node key belongs to one machine. Node keys are public to peers, and relay
+    // admission and the gateway find a node by its key. A copy must not get a second row.
+    if let Some(holder) = state.store.get_node_by_node_key(&node_key_bytes).await
+        && let Some(held) = state.store.get_node_info(holder).await
+        && held.info.machine_key.as_slice() != machine_key.as_slice()
+    {
+        warn!(node_id = holder.as_i64(), "register refused: the node key belongs to another machine");
+        return Ok((serde_json::to_string(&error_response("this node key belongs to another machine"))?, None));
+    }
+
     // A known machine re-registering with its current (or rotated-from) node key
     // is already authorized; tailscaled does this on every restart without an auth key.
     let mut known_tenant = None;
@@ -343,6 +353,13 @@ pub async fn handle_map(
     let req: MapRequest = serde_json::from_str(body)?;
 
     if let Some(node_id) = state.store.get_node_by_machine_key(machine_key).await {
+        let detail = state.store.get_node_info(node_id).await;
+        // The session proves the machine key. A request for another node key is from an old or wrong state.
+        if let (Some(detail), Ok(asked)) = (&detail, coord_core::keys::parse_node_key(&req.node_key))
+            && detail.info.node_key.as_slice() != asked.as_slice()
+        {
+            return Err("the node key is not the registered key of this machine".into());
+        }
         if req.hostinfo.is_some() {
             sync_node_routes(state, node_id, advertised_routes_from(req.hostinfo.as_ref())).await;
         }
@@ -354,7 +371,15 @@ pub async fn handle_map(
             }
         // Endpoints and disco key are relayed verbatim to every peer: bound them.
         let endpoints = sanitize::endpoints(req.endpoints.as_deref().unwrap_or_default());
-        let disco_key = req.disco_key.as_deref().and_then(sanitize::disco_key);
+        let mut disco_key = req.disco_key.as_deref().and_then(sanitize::disco_key);
+        // A disco key names one device on the gateway's direct path. A copy would take the place of its holder.
+        if let (Some(key), Some(detail)) = (&disco_key, &detail)
+            && detail.info.disco_key.as_ref() != Some(key)
+            && state.store.get_peers(detail.tenant_id, node_id).await.iter().any(|p| p.disco_key.as_ref() == Some(key))
+        {
+            tracing::warn!(node_id = node_id.as_i64(), "disco key ignored: another device of the tailnet uses it");
+            disco_key = None;
+        }
         if (!endpoints.is_empty() || disco_key.is_some())
             && let Err(e) = state.store.update_endpoints(node_id, endpoints, disco_key).await {
                 tracing::warn!(error = %e, "update_endpoints failed");

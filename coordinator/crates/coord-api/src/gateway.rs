@@ -162,8 +162,10 @@ impl Services for StoreServices {
         // The application trusts this name: it must be the owner's own,
         // never a placeholder that other members would share
         let owner = from.owner.as_deref().ok_or(Denied::NoOwner)?;
-        let user = self.identity.get_tenant(self.tenant).users.get(owner).map(|u| u.login_name.clone()).ok_or(Denied::UnknownUser)?;
-        Ok(Route { target: SocketAddrV4::new(target, port), user, device: from.hostname.clone() })
+        let identity = self.identity.get_tenant(self.tenant);
+        let known = identity.users.get(owner).ok_or(Denied::UnknownUser)?;
+        let user_did = Some(known.did.clone()).filter(|d| !d.is_empty());
+        Ok(Route { target: SocketAddrV4::new(target, port), user: known.login_name.clone(), user_did, device: from.hostname.clone() })
     }
 }
 
@@ -494,8 +496,8 @@ mod tests {
         store.set_tenant_dns(tenant, dns).await.unwrap();
         let identity = Arc::new(IdentityRegistry::new());
         let mut known = coord_netmap::TenantIdentity::default();
-        known.users.insert("alice".into(), coord_netmap::UserIdentity { login_name: "alice.example.com".into(), display_name: String::new() });
-        known.users.insert("bob".into(), coord_netmap::UserIdentity { login_name: "bob.example.com".into(), display_name: String::new() });
+        known.users.insert("alice".into(), coord_netmap::UserIdentity { login_name: "alice.example.com".into(), display_name: String::new(), did: "did:plc:alice".into() });
+        known.users.insert("bob".into(), coord_netmap::UserIdentity { login_name: "bob.example.com".into(), display_name: String::new(), did: String::new() });
         identity.set_tenant(tenant, known);
         let services = StoreServices { store: store.clone(), identity, tenant, gateway, service_domain: "svc.ts.example.com".into() };
 
@@ -504,6 +506,7 @@ mod tests {
         let route = services.route("wiki.svc.ts.example.com", bob_ip).await.unwrap();
         assert_eq!(route.target, SocketAddrV4::new(alice_ip, 8080), "Mallory's private record does not shadow Alice's service");
         assert_eq!(route.user, "bob.example.com");
+        assert_eq!(route.user_did, None, "no DID header when the service did not send the DID");
         assert_eq!(route.device, "bob-laptop");
 
         // Mallory sees her own record, but her name is unknown. No shared placeholder: a refusal.

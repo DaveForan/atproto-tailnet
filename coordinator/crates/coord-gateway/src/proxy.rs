@@ -33,6 +33,7 @@ const HEADER_TIMEOUT: Duration = Duration::from_secs(15);
 /// Headers that carry the caller's identity to the application.
 pub const USER_HEADER: &str = "x-tailnet-user";
 pub const DEVICE_HEADER: &str = "x-tailnet-device";
+pub const USER_DID_HEADER: &str = "x-tailnet-user-did";
 const IDENTITY_PREFIX: &str = "x-tailnet-";
 /// How often an open connection re-checks that its caller may still use the service.
 /// Access ends when the viewer leaves a post, the post is withdrawn, the device is removed, or the tailnet is suspended.
@@ -61,6 +62,8 @@ pub struct Route {
     pub target: SocketAddrV4,
     /// The caller's sign-in name (for example an AT Protocol handle).
     pub user: String,
+    /// The caller's DID. It never changes owner, so applications use it for access decisions.
+    pub user_did: Option<String>,
     /// The name of the caller's device.
     pub device: String,
 }
@@ -227,7 +230,7 @@ async fn access_ends(services: &dyn Services, server_name: &str, caller: Ipv4Add
             _ = tokio::time::sleep(limits.recheck_every) => {}
         }
         match services.route(server_name, caller).await {
-            Ok(now) if granted.is_none_or(|g| g.target == now.target && g.user == now.user) => {}
+            Ok(now) if granted.is_none_or(|g| g.target == now.target && g.user == now.user && g.user_did == now.user_did) => {}
             _ => {
                 debug!(%caller, server_name, "access to the service ended: connection closed");
                 return;
@@ -330,7 +333,7 @@ fn host_of(req: &Request<Incoming>) -> Option<String> {
 }
 
 /// Headers that belong to one hop and are not passed on.
-const HOP_HEADERS: [&str; 7] = ["connection", "keep-alive", "proxy-authenticate", "proxy-authorization", "te", "trailer", "transfer-encoding"];
+const HOP_HEADERS: [&str; 8] = ["connection", "keep-alive", "proxy-authenticate", "proxy-authorization", "te", "trailer", "transfer-encoding", "http2-settings"];
 
 /// True for a header that only the gateway may set: identity and forwarding headers.
 /// The check maps `_` to `-`, because CGI, PHP, Rack, and WSGI treat `X-Tailnet_User` as `X-Tailnet-User`.
@@ -362,7 +365,9 @@ async fn handle(
     for name in forged {
         req.headers_mut().remove(name);
     }
-    let upgrade = req.headers().get(UPGRADE).cloned();
+    // Security: only WebSocket upgrades pass. After `h2c`, the caller talks to the application
+    // on a raw connection, and no later request gets its identity headers removed.
+    let upgrade = req.headers().get(UPGRADE).filter(|v| v.as_bytes().eq_ignore_ascii_case(b"websocket")).cloned();
     for name in HOP_HEADERS {
         req.headers_mut().remove(name);
     }
@@ -382,6 +387,9 @@ async fn handle(
         }
     };
     set(&mut req, USER_HEADER, &route.user);
+    if let Some(did) = &route.user_did {
+        set(&mut req, USER_DID_HEADER, did);
+    }
     set(&mut req, DEVICE_HEADER, &route.device);
     set(&mut req, "x-forwarded-for", &caller.to_string());
     set(&mut req, "x-forwarded-proto", "https");

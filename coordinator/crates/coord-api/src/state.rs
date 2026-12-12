@@ -62,6 +62,8 @@ pub struct CoordinatorState {
     pub(crate) max_noise_conns: usize,
     /// Caps simultaneous Noise connections per client address (behind Caddy: from `trusted_proxies`).
     pub(crate) noise_per_ip: Arc<crate::conn_limit::PerIpLimiter>,
+    /// Relay connections per client address. The cap is the Noise cap.
+    pub(crate) relay_per_ip: Arc<crate::conn_limit::PerIpLimiter>,
     /// A Noise session that has not authenticated within this time is closed.
     pub(crate) noise_auth_deadline: std::time::Duration,
     /// Rate limit the warnings about refused admin, relay and Noise requests.
@@ -306,6 +308,7 @@ impl CoordinatorStateBuilder {
             noise_conns: Arc::new(Semaphore::new(self.max_noise_conns)),
             max_noise_conns: self.max_noise_conns,
             noise_per_ip: crate::conn_limit::PerIpLimiter::new(self.max_noise_conns_per_ip),
+            relay_per_ip: crate::conn_limit::PerIpLimiter::new(self.max_noise_conns_per_ip),
             noise_auth_deadline: self.noise_auth_deadline,
             admin_auth_log: crate::log_limit::LogLimiter::new(SECURITY_LOG_INTERVAL),
             relay_refused_log: crate::log_limit::LogLimiter::new(SECURITY_LOG_INTERVAL),

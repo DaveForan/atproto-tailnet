@@ -202,8 +202,8 @@ impl MemoryStore {
         let mut all = self.sign_ins.lock().unwrap_or_else(|e| e.into_inner());
         all.retain(|_, (p, exp)| &p.machine_key != machine_key && *exp > now);
         if let Some(ip) = requester_ip {
-            let from_ip = all.values().filter(|(p, _)| p.requester_ip.as_deref() == Some(ip)).count();
-            if i64::try_from(from_ip).unwrap_or(i64::MAX) >= limits.per_ip {
+            let from_ip = coord_core::net::count_same_client(all.values().filter_map(|(p, _)| p.requester_ip.as_deref()), ip);
+            if from_ip >= limits.per_ip {
                 return Ok(coord_core::SignInStart::TooManyFromAddress);
             }
         }
@@ -741,7 +741,7 @@ impl MemoryStore {
 
     pub fn get_node_by_node_key(&self, node_key: &[u8; 32]) -> Option<NodeId> {
         let nodes = self.nodes.lock().unwrap_or_else(|e| e.into_inner());
-        nodes.values().find(|n| n.info.node_key.as_slice() == node_key).map(|n| n.id)
+        nodes.values().filter(|n| n.info.node_key.as_slice() == node_key).map(|n| n.id).min_by_key(|id| id.as_i64())
     }
 
     pub fn get_peers(&self, tenant_id: TenantId, exclude_node: NodeId) -> Vec<PeerInfo> {

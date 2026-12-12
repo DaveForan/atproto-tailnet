@@ -534,7 +534,17 @@ async fn acl_policy_restricts_filter() {
         .await
         .unwrap();
 
-    // Without a policy, the filter allows all.
+    // The policy applies to open peers, so the tenant needs a second open device.
+    let peer_key = state.store().create_preauth_key(tenant_id, false).await.unwrap();
+    let peer = serde_json::json!({
+        "Version": 2,
+        "NodeKey": format!("nodekey:{}", hex::encode([183u8; 32])),
+        "Auth": { "AuthKey": &peer_key },
+        "Hostinfo": { "Hostname": "acl-test-peer", "OS": "linux" }
+    });
+    coord_api::__test_handle_register(&state, &[182u8; 32], &peer.to_string()).await.unwrap();
+
+    // Without a policy, the filter allows all from the open peers.
     let map_body = serde_json::json!({
         "Version": 2,
         "NodeKey": format!("nodekey:{}", hex::encode([181u8; 32])),
@@ -545,7 +555,7 @@ async fn acl_policy_restricts_filter() {
     let resp: serde_json::Value = serde_json::from_str(&result).unwrap();
     let filters = resp["PacketFilter"].as_array().unwrap();
     assert_eq!(filters.len(), 1);
-    assert_eq!(filters[0]["SrcIPs"][0], "*");
+    assert_eq!(filters[0]["SrcIPs"], resp["Peers"][0]["AllowedIPs"], "the open peer, never `*`");
 
     // Restrictive ACL: SSH (22) and HTTP (80-443) only.
     let policy = coord_acl::AclPolicy {
@@ -3146,7 +3156,7 @@ async fn member_mode_isolates_members_and_rules_open_single_ports() {
     api_call(&app, "PUT", format!("/api/tenants/{t}/access"), Some(open_for(serde_json::json!(["bob"])))).await;
     let m = member_map(&state, 120).await;
     assert!(peer_names(&m).is_empty(), "alice's devices are not shown to an open device");
-    assert_eq!(m["PacketFilter"][0]["SrcIPs"][0], "*", "bob's own device follows the policy");
+    assert_eq!(m["PacketFilter"], serde_json::json!([]), "the policy opens bob's device to open peers, and there are none");
     let m = member_map(&state, 110).await;
     assert_eq!(peer_names(&m), vec!["alice-server"], "alice does not see bob either");
     assert_eq!(m["PacketFilter"].as_array().unwrap().len(), 1, "alice accepts her own devices only: {}", m["PacketFilter"]);
@@ -3156,7 +3166,28 @@ async fn member_mode_isolates_members_and_rules_open_single_ports() {
     api_call(&app, "PUT", format!("/api/tenants/{t}/access"), Some(open_for(serde_json::json!(["alice", "bob"])))).await;
     let m = member_map(&state, 120).await;
     assert_eq!(peer_names(&m), vec!["alice-laptop", "alice-server"]);
-    assert_eq!(m["PacketFilter"][0]["SrcIPs"][0], "*");
+    let alice_ips: Vec<serde_json::Value> = m["Peers"].as_array().unwrap().iter().flat_map(|p| p["Addresses"].as_array().unwrap().clone()).collect();
+    assert_eq!(m["PacketFilter"][0]["SrcIPs"], serde_json::json!(alice_ips), "the policy names the open peers, never `*`");
+
+    // A rule links carol's device to bob's on one port. Carol did not choose the open policy:
+    // she gets that port, not the policy.
+    let carol = api_key(&app, serde_json::json!({ "tenant_id": t.to_string(), "owner": "carol" })).await;
+    register_routes(&state, 125, carol["key"].as_str().unwrap(), "carol-pad", None).await;
+    let bob_id = member_map(&state, 120).await["Node"]["ID"].as_i64().unwrap();
+    let linked = serde_json::json!({
+        "mode": "open", "open_owners": ["alice", "bob"],
+        "rules": [{ "src_owner": "carol", "dst_node": bob_id, "ports": [{ "proto": "tcp", "first": 22, "last": 22 }] }]
+    });
+    api_call(&app, "PUT", format!("/api/tenants/{t}/access"), Some(linked)).await;
+    let carol_ip = member_map(&state, 125).await["Node"]["Addresses"][0].clone();
+    let m = member_map(&state, 120).await;
+    assert!(peer_names(&m).contains(&"carol-pad".to_string()));
+    for f in m["PacketFilter"].as_array().unwrap() {
+        if f["SrcIPs"].as_array().unwrap().contains(&carol_ip) {
+            assert_eq!(f["DstPorts"][0]["Ports"], serde_json::json!({ "First": 22, "Last": 22 }), "carol gets the shared port only: {f}");
+        }
+    }
+    assert!(m["PacketFilter"].as_array().unwrap().iter().any(|f| f["SrcIPs"].as_array().unwrap().contains(&carol_ip)));
 
     // Member mode: own devices only
     let (status, _) = api_call(&app, "PUT", format!("/api/tenants/{t}/access"), Some(serde_json::json!({ "mode": "member" }))).await;
@@ -4179,4 +4210,65 @@ async fn a_sign_in_gives_the_device_the_hold_that_the_dashboard_chose() {
         let listed = nodes["nodes"].as_array().unwrap().iter().find(|n| n["hostname"] == format!("phone-{mkey}")).unwrap();
         assert_eq!(listed["hold"], expected);
     }
+}
+
+// A node key is public to peers. A second machine that registers a copy must not get a row:
+// relay admission and the gateway find a node by its key.
+#[tokio::test]
+async fn a_node_key_of_another_machine_is_refused_and_the_auth_key_is_kept() {
+    let (_, state) = setup();
+    let victim_tenant = create_test_tenant(&state, "nk-victim").await;
+    let attacker_tenant = create_test_tenant(&state, "nk-attacker").await;
+    let node_key = format!("nodekey:{}", hex::encode([0xA1u8; 32]));
+    let register = |machine: [u8; 32], node_key: String, auth: String| {
+        let state = state.clone();
+        async move {
+            let body = serde_json::json!({ "Version": 2, "NodeKey": node_key, "Auth": { "AuthKey": auth }, "Hostinfo": { "Hostname": "box", "OS": "linux" } });
+            let out = coord_api::__test_handle_register(&state, &machine, &body.to_string()).await.unwrap();
+            serde_json::from_str::<serde_json::Value>(&out).unwrap()
+        }
+    };
+
+    let victim_auth = state.store().create_preauth_key(victim_tenant, false).await.unwrap();
+    let ok = register([0xA0; 32], node_key.clone(), victim_auth).await;
+    assert_eq!(ok["MachineAuthorized"], true, "{ok}");
+    let victim = state.store().get_node_by_node_key(&[0xA1; 32]).await.unwrap();
+
+    let attacker_auth = state.store().create_preauth_key(attacker_tenant, false).await.unwrap();
+    let refused = register([0xB0; 32], node_key.clone(), attacker_auth.clone()).await;
+    assert!(refused["Error"].as_str().unwrap_or("").contains("another machine"), "{refused}");
+    assert_eq!(state.store().get_node_by_node_key(&[0xA1; 32]).await, Some(victim), "the key still names the first machine");
+    assert!(state.store().get_node_by_machine_key(&[0xB0; 32]).await.is_none(), "no row for the copy");
+
+    // The refusal did not use the single-use key
+    let other_key = format!("nodekey:{}", hex::encode([0xB1u8; 32]));
+    let ok = register([0xB0; 32], other_key, attacker_auth).await;
+    assert_eq!(ok["MachineAuthorized"], true, "{ok}");
+}
+
+#[tokio::test]
+async fn a_map_request_cannot_copy_a_peers_disco_key_or_name_another_node_key() {
+    let (app, state) = setup();
+    let t = create_test_tenant(&state, "disco-copy").await;
+    let alice = api_key(&app, serde_json::json!({ "tenant_id": t.to_string(), "owner": "alice", "reusable": true })).await;
+    register_routes(&state, 201, alice["key"].as_str().unwrap(), "first", None).await;
+    register_routes(&state, 203, alice["key"].as_str().unwrap(), "second", None).await;
+    let disco = format!("discokey:{}", hex::encode([0xD1u8; 32]));
+    let map = |machine: u8, extra: serde_json::Value| {
+        let state = state.clone();
+        async move {
+            let node = state.store().get_node_by_machine_key(&[machine; 32]).await.unwrap();
+            let key = state.store().get_node_info(node).await.unwrap().info.node_key;
+            let mut body = serde_json::json!({ "Version": 2, "NodeKey": format!("nodekey:{}", hex::encode(key)) });
+            body.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+            coord_api::__test_handle_map(&state, &[machine; 32], &body.to_string()).await
+        }
+    };
+    map(201, serde_json::json!({ "DiscoKey": disco })).await.unwrap();
+    map(203, serde_json::json!({ "DiscoKey": disco })).await.unwrap();
+    let second = state.store().get_node_by_machine_key(&[203; 32]).await.unwrap();
+    assert_eq!(state.store().get_node_info(second).await.unwrap().info.disco_key, None, "the copy is not stored");
+
+    let other = serde_json::json!({ "NodeKey": format!("nodekey:{}", hex::encode([0xEEu8; 32])) });
+    assert!(map(203, other).await.is_err(), "a map request for another node key is refused");
 }

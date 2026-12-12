@@ -51,16 +51,7 @@ impl Drop for PerIpPermit {
     }
 }
 
-/// The unit a cap applies to. One IPv6 host usually owns a whole /64, so the /64 counts as one client.
-fn group(ip: IpAddr) -> IpAddr {
-    match ip {
-        IpAddr::V6(v6) => match v6.to_ipv4_mapped() {
-            Some(v4) => IpAddr::V4(v4),
-            None => IpAddr::V6((u128::from(v6) & (u128::MAX << 64)).into()),
-        },
-        v4 => v4,
-    }
-}
+use coord_core::net::client_group as group;
 
 #[cfg(test)]
 mod tests {

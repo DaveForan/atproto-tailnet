@@ -740,8 +740,10 @@ async fn an_acl_policy_does_not_block_the_gateway_from_a_published_port() {
     let t = tenant.to_string();
     let app_dev = register(&app, &state, &t, "alice", 41, "alice-server").await;
     let viewer = register(&app, &state, &t, "bob", 42, "bob-laptop").await;
-    // Alice put her devices under the tenant's policy. Bob did not.
-    call(&app, "PUT", format!("/api/tenants/{t}/access"), Some(serde_json::json!({ "mode": "open", "open_owners": ["alice"] }))).await;
+    let open_peer = register(&app, &state, &t, "carol", 43, "carol-desk").await;
+    // Alice and Carol put their devices under the tenant's policy. Bob did not.
+    call(&app, "PUT", format!("/api/tenants/{t}/access"), Some(serde_json::json!({ "mode": "open", "open_owners": ["alice", "carol"] }))).await;
+    let carol_addr = netmap(&state, &open_peer).await["Node"]["Addresses"][0].as_str().unwrap().to_string();
     // The policy opens SSH between devices and nothing else
     let policy = serde_json::json!({ "tenant_id": t, "policy": { "default_deny": false, "rules": [{ "src": "*", "dst": "*", "ports": [{ "Single": 22 }] }] } });
     let (status, body) = call(&app, "POST", "/api/acl".into(), Some(policy)).await;
@@ -755,7 +757,7 @@ async fn an_acl_policy_does_not_block_the_gateway_from_a_published_port() {
         }
         out
     };
-    assert_eq!(ports_of(&netmap(&state, &app_dev).await), vec![("*".to_string(), 22)], "before any service: the policy only");
+    assert_eq!(ports_of(&netmap(&state, &app_dev).await), vec![(carol_addr.clone(), 22)], "before any service: the policy only, for the open peer");
 
     let dns = serde_json::json!({ "base_domain": BASE, "records": [{ "name": "wiki", "node": app_dev.id, "owner": "alice", "nodes": [viewer.id], "port": 8080 }] });
     let (status, body) = call(&app, "PUT", format!("/api/tenants/{t}/dns"), Some(dns)).await;
@@ -764,7 +766,7 @@ async fn an_acl_policy_does_not_block_the_gateway_from_a_published_port() {
     let app_map = netmap(&state, &app_dev).await;
     let gateway_peer = app_map["Peers"].as_array().unwrap().iter().find(|p| p["Hostinfo"]["Hostname"] == "gateway").expect("the gateway is a peer").clone();
     let gateway_addr = gateway_peer["Addresses"][0].as_str().unwrap().to_string();
-    assert_eq!(ports_of(&app_map), vec![("*".to_string(), 22), (gateway_addr.clone(), 8080)], "the policy, plus the gateway on the published port");
+    assert_eq!(ports_of(&app_map), vec![(carol_addr.clone(), 22), (gateway_addr.clone(), 8080)], "the policy, plus the gateway on the published port only");
     let service_rule = &app_map["PacketFilter"][1];
     assert_eq!(service_rule["IPProto"], serde_json::json!([6]), "TCP only: {service_rule}");
     // The viewer did not choose the policy and nothing calls a viewer: it accepts nothing
