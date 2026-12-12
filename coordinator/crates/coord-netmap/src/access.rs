@@ -3,11 +3,17 @@ use coord_proto::map::{FilterRule, NetPortRange, PortRange};
 /// Access rules that HTTPS services need (ADR-0030). They hold in both access modes.
 /// Viewers reach the gateway's web ports, and the gateway reaches the published device port.
 /// `everyone` lists all devices except the gateway, for services that every device sees.
-pub fn service_rules(dns: &coord_core::TenantDns, gateway: i64, everyone: &[i64]) -> Vec<coord_core::AccessRule> {
+/// A private service (ADR-0041) gets one rule: the devices of its owner reach its port. The gateway gets none.
+pub fn service_rules(dns: &coord_core::TenantDns, gateway: Option<i64>, everyone: &[i64]) -> Vec<coord_core::AccessRule> {
     use coord_core::{AccessPort, AccessProto, AccessRule};
     let tcp = |port: u16| AccessPort { proto: AccessProto::Tcp, first: port, last: port };
     let mut rules = Vec::new();
-    for record in dns.records.iter().filter(|r| r.port.is_some() && r.node != gateway) {
+    for record in dns.records.iter().filter(|r| r.private && r.owner.is_some() && Some(r.node) != gateway) {
+        let Some(port) = record.port else { continue };
+        rules.push(AccessRule { src_owner: record.owner.clone(), src_nodes: Vec::new(), dst_node: record.node, ports: vec![tcp(port)] });
+    }
+    let Some(gateway) = gateway else { return rules };
+    for record in dns.records.iter().filter(|r| r.served_by_gateway() && r.node != gateway) {
         let Some(port) = record.port else { continue };
         let to_gateway = |src_owner: Option<String>, src_nodes: Vec<i64>| AccessRule {
             src_owner,
@@ -95,6 +101,39 @@ pub fn member_view<'a>(
         .collect();
 
     MemberView { peers: visible, filter }
+}
+
+#[cfg(test)]
+mod service_rules_tests {
+    use super::*;
+    use coord_core::{DnsRecord, TenantDns};
+
+    fn dns(private: bool) -> TenantDns {
+        TenantDns {
+            base_domain: Some("ts.example.com".into()),
+            records: vec![DnsRecord { name: "pilot".into(), node: 3, owner: Some("alice".into()), nodes: vec![], port: Some(8787), private }],
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn a_private_service_opens_its_port_to_the_owner_and_not_to_the_gateway() {
+        for gateway in [Some(9), None] {
+            let rules = service_rules(&dns(true), gateway, &[1, 2, 3]);
+            assert_eq!(rules.len(), 1);
+            assert_eq!((rules[0].src_owner.as_deref(), rules[0].dst_node), (Some("alice"), 3));
+            assert!(rules[0].src_nodes.is_empty());
+            assert_eq!((rules[0].ports[0].first, rules[0].ports[0].last), (8787, 8787));
+        }
+    }
+
+    #[test]
+    fn a_gateway_service_needs_a_gateway() {
+        assert!(service_rules(&dns(false), None, &[1, 2, 3]).is_empty());
+        let rules = service_rules(&dns(false), Some(9), &[1, 2, 3]);
+        assert!(rules.iter().any(|r| r.src_nodes == vec![9] && r.dst_node == 3));
+        assert!(rules.iter().any(|r| r.dst_node == 9 && r.src_owner.as_deref() == Some("alice")));
+    }
 }
 
 #[cfg(test)]

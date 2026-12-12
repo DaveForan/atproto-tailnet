@@ -211,6 +211,7 @@ async fn health(axum::extract::State(state): axum::extract::State<Arc<Coordinato
         "boot_id": boot_id,
         "gateway": state.serves_named_services(),
         "service_domain": state.service_domain(),
+        "private_service_domain": state.private_service_domain(),
     }))
 }
 

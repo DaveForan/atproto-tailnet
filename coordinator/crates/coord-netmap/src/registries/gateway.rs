@@ -9,6 +9,8 @@ pub struct GatewayRegistry {
     tenants: RwLock<HashMap<TenantId, i64>>,
     /// HTTPS service names are `<name>.<service_domain>` (ADR-0038). Unset: `<name>.<base_domain>`.
     service_domain: OnceLock<String>,
+    /// Names of services whose TLS ends on the device are `<name>.<private_service_domain>` (ADR-0041).
+    private_service_domain: OnceLock<String>,
 }
 
 impl GatewayRegistry {
@@ -35,5 +37,14 @@ impl GatewayRegistry {
 
     pub fn service_domain(&self) -> Option<&str> {
         self.service_domain.get().map(String::as_str)
+    }
+
+    /// Sets the private service domain once. Returns false when it was already set.
+    pub fn set_private_service_domain(&self, domain: String) -> bool {
+        self.private_service_domain.set(domain).is_ok()
+    }
+
+    pub fn private_service_domain(&self) -> Option<&str> {
+        self.private_service_domain.get().map(String::as_str)
     }
 }

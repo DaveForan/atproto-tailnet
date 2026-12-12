@@ -14,6 +14,8 @@ pub fn device_fqdn(label: &str, dns: &coord_core::TenantDns) -> String {
 /// The DNS configuration one device receives (ADR-0028).
 /// The split-DNS route needs upstreams. Without them, clients answer NXDOMAIN for every unrecorded name.
 /// HTTPS service names are under `service_domain` when it is set (ADR-0038).
+/// A private service (ADR-0041) is under `private_domain` and resolves to its device. Without that domain it has no name.
+#[allow(clippy::too_many_arguments)]
 pub fn dns_view(
     self_id: i64,
     self_owner: Option<&str>,
@@ -22,6 +24,7 @@ pub fn dns_view(
     dns: &coord_core::TenantDns,
     gateway: Option<i64>,
     service_domain: Option<&str>,
+    private_domain: Option<&str>,
 ) -> DnsConfig {
     let Some(base) = dns.base_domain.as_deref() else {
         return DnsConfig { resolvers: Some(vec![]), domains: Some(vec![]), routes: None, proxied: None, extra_records: None };
@@ -39,6 +42,10 @@ pub fn dns_view(
         .filter(|r| r.visible_to(self_id, self_owner))
         // An HTTPS service resolves to the gateway. Every other name resolves to its device.
         .filter_map(|r| {
+            if r.private {
+                // Security: never under the service domain. The gateway holds a certificate for those names.
+                return Some(DnsExtraRecord { name: format!("{}.{}", r.name, private_domain?), value: address_of(r.node)? });
+            }
             let node = match (r.port, gateway) {
                 (Some(_), Some(gw)) => gw,
                 _ => r.node,
@@ -56,6 +63,9 @@ pub fn dns_view(
         routes.insert(base.to_string(), resolvers);
     }
     if let Some(domain) = service_domain.filter(|d| *d != base) {
+        routes.entry(domain.to_string()).or_default();
+    }
+    if let Some(domain) = private_domain.filter(|d| *d != base) {
         routes.entry(domain.to_string()).or_default();
     }
     let routes = (!routes.is_empty()).then_some(routes);
@@ -79,13 +89,13 @@ mod tests {
             base_domain: Some("ts.example.com".into()),
             tailnet_label: Some("quiet-harbor".into()),
             upstream: upstream.iter().map(|s| s.to_string()).collect(),
-            records: vec![DnsRecord { name: "app".into(), node: 1, owner: None, nodes: vec![], port: Some(8080) }],
+            records: vec![DnsRecord { name: "app".into(), node: 1, owner: None, nodes: vec![], port: Some(8080), private: false }],
         }
     }
 
     #[test]
     fn service_domain_gets_an_authoritative_route() {
-        let view = dns_view(1, None, "100.64.0.1", &[], &dns(&[]), Some(7), Some("svc.ts.example.com"));
+        let view = dns_view(1, None, "100.64.0.1", &[], &dns(&[]), Some(7), Some("svc.ts.example.com"), None);
         let routes = view.routes.expect("routes");
         assert_eq!(routes.get("svc.ts.example.com").map(Vec::len), Some(0));
         assert!(!routes.contains_key("ts.example.com"));
@@ -93,17 +103,43 @@ mod tests {
 
     #[test]
     fn upstream_route_and_service_route_coexist() {
-        let view = dns_view(1, None, "100.64.0.1", &[], &dns(&["9.9.9.9"]), Some(7), Some("svc.ts.example.com"));
+        let view = dns_view(1, None, "100.64.0.1", &[], &dns(&["9.9.9.9"]), Some(7), Some("svc.ts.example.com"), None);
         let routes = view.routes.expect("routes");
         assert_eq!(routes["ts.example.com"].len(), 1);
         assert_eq!(routes["svc.ts.example.com"].len(), 0);
     }
 
+    fn private_dns() -> TenantDns {
+        let mut d = dns(&[]);
+        d.records.push(DnsRecord { name: "pilot".into(), node: 1, owner: Some("alice".into()), nodes: vec![], port: Some(8787), private: true });
+        d
+    }
+
+    #[test]
+    fn a_private_service_resolves_to_its_device_under_the_private_domain() {
+        let view = dns_view(1, Some("alice"), "100.64.0.1", &[], &private_dns(), Some(7), Some("svc.ts.example.com"), Some("svc.internal"));
+        let records = view.extra_records.unwrap();
+        let pilot: Vec<_> = records.iter().filter(|r| r.name.starts_with("pilot.")).collect();
+        assert_eq!(pilot.len(), 1);
+        assert_eq!((pilot[0].name.as_str(), pilot[0].value.as_str()), ("pilot.svc.internal", "100.64.0.1"));
+        assert!(view.routes.unwrap()["svc.internal"].is_empty(), "authoritative: unknown names get NXDOMAIN");
+    }
+
+    #[test]
+    fn a_private_service_has_no_name_for_other_members_or_without_the_domain() {
+        let other = dns_view(2, Some("bob"), "100.64.0.2", &[], &private_dns(), Some(7), Some("svc.ts.example.com"), Some("svc.internal"));
+        assert!(other.extra_records.unwrap_or_default().iter().all(|r| !r.name.starts_with("pilot.")));
+        let gateway = dns_view(7, None, "100.64.0.7", &[], &private_dns(), Some(7), Some("svc.ts.example.com"), Some("svc.internal"));
+        assert!(gateway.extra_records.unwrap_or_default().iter().all(|r| !r.name.starts_with("pilot.")));
+        let no_domain = dns_view(1, Some("alice"), "100.64.0.1", &[], &private_dns(), Some(7), Some("svc.ts.example.com"), None);
+        assert!(no_domain.extra_records.unwrap_or_default().iter().all(|r| !r.name.starts_with("pilot.")));
+    }
+
     #[test]
     fn no_service_domain_means_no_route() {
-        let view = dns_view(1, None, "100.64.0.1", &[], &dns(&[]), None, None);
+        let view = dns_view(1, None, "100.64.0.1", &[], &dns(&[]), None, None, None);
         assert!(view.routes.is_none());
-        let view = dns_view(1, None, "100.64.0.1", &[], &dns(&[]), None, Some("ts.example.com"));
+        let view = dns_view(1, None, "100.64.0.1", &[], &dns(&[]), None, Some("ts.example.com"), None);
         assert!(view.routes.is_none(), "the base domain must never get an empty route");
     }
 }

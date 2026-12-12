@@ -249,6 +249,7 @@ async fn main() -> anyhow::Result<()> {
     // Gateway (ADR-0029): HTTPS for named services inside tailnets.
     // Its certificate covers only `*.<COORD_SERVICE_DOMAIN>` and it needs this process's relay (ADR-0038).
     let service_domain = parse_service_domain(std::env::var("COORD_SERVICE_DOMAIN").ok().as_deref(), derp_hostname.as_deref())?;
+    let private_service_domain = parse_private_service_domain(std::env::var("COORD_PRIVATE_SERVICE_DOMAIN").ok().as_deref())?;
     let gateway_cert = std::env::var("COORD_GATEWAY_CERT").ok().filter(|p| !p.is_empty());
     let gateway_key = std::env::var("COORD_GATEWAY_KEY").ok().filter(|p| !p.is_empty());
     if role.serves_relay() && (gateway_cert.is_none() || gateway_key.is_none()) {
@@ -341,6 +342,7 @@ async fn main() -> anyhow::Result<()> {
     if let Some(domain) = service_domain {
         state.set_service_domain(domain);
     }
+    state.set_private_service_domain(private_service_domain);
     // Per-tenant configuration lives in the store. Other replicas report changes (ADR-0034).
     // A relay with a gateway needs them too: sign-in names, and new HTTPS services.
     if role.serves_control() || gateway_configured {
@@ -444,6 +446,24 @@ fn parse_service_domain(value: Option<&str>, derp_hostname: Option<&str>) -> any
         anyhow::bail!("COORD_SERVICE_DOMAIN {domain:?} would cover the relay hostname {host:?}; use a domain for services only");
     }
     Ok(Some(domain.to_string()))
+}
+
+/// The private service domain (ADR-0041). Default `svc.internal`.
+/// Security: only a suffix that no public certificate authority issues for. With another suffix,
+/// the operator of the zone can get a trusted certificate for a service name.
+fn parse_private_service_domain(value: Option<&str>) -> anyhow::Result<String> {
+    let domain = value.map(str::trim).filter(|v| !v.is_empty()).unwrap_or("svc.internal");
+    let label_ok = |l: &str| {
+        (1..=63).contains(&l.len())
+            && l.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+            && !l.starts_with('-')
+            && !l.ends_with('-')
+    };
+    let reserved = domain.ends_with(".internal") || domain.ends_with(".home.arpa");
+    if domain.len() > 253 || !reserved || !domain.split('.').all(label_ok) {
+        anyhow::bail!("COORD_PRIVATE_SERVICE_DOMAIN must be a lowercase name that ends in .internal or .home.arpa, got {domain:?}");
+    }
+    Ok(domain.to_string())
 }
 
 /// Minimum COORD_ADMIN_KEY length (32 chars ~ 128+ bits for a random key).
@@ -586,6 +606,17 @@ mod tests {
         assert!(parse_gateway_direct(Some("0.0.0.0:41641"), Some("203.0.113.7:0")).is_err());
         let many: Vec<String> = (1..=9).map(|p| format!("203.0.113.7:{p}")).collect();
         assert!(parse_gateway_direct(Some("0.0.0.0:41641"), Some(&many.join(","))).is_err());
+    }
+
+    #[test]
+    fn private_service_domain_validation() {
+        assert_eq!(parse_private_service_domain(None).unwrap(), "svc.internal");
+        assert_eq!(parse_private_service_domain(Some(" ")).unwrap(), "svc.internal");
+        assert_eq!(parse_private_service_domain(Some("apps.home.arpa")).unwrap(), "apps.home.arpa");
+        assert!(parse_private_service_domain(Some("svc.example.com")).is_err(), "a public suffix");
+        assert!(parse_private_service_domain(Some("internal")).is_err());
+        assert!(parse_private_service_domain(Some("Svc.internal")).is_err());
+        assert!(parse_private_service_domain(Some("svc..internal")).is_err());
     }
 
     #[test]

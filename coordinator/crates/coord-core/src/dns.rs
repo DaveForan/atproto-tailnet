@@ -27,6 +27,10 @@ pub struct DnsRecord {
     /// The gateway proxies to this TCP port of `node`. Without a gateway, the name resolves to `node`.
     #[serde(default)]
     pub port: Option<u16>,
+    /// TLS ends on `node`, not on the gateway (ADR-0041). The name is `<name>.<private service domain>`
+    /// and resolves to `node`. The gateway does not serve it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub private: bool,
 }
 
 impl DnsRecord {
@@ -35,6 +39,11 @@ impl DnsRecord {
             return true;
         }
         self.nodes.contains(&node_id) || (self.owner.is_some() && self.owner.as_deref() == owner)
+    }
+
+    /// True for an HTTPS service that the gateway proxies (ADR-0030).
+    pub fn served_by_gateway(&self) -> bool {
+        self.port.is_some() && !self.private
     }
 }
 
@@ -89,6 +98,10 @@ impl TenantDns {
             if r.port == Some(0) {
                 return Err("a service port must be 1 to 65535");
             }
+            // Security: without an owner the name would be open to every device (ADR-0041 phase 1).
+            if r.private && (r.port.is_none() || r.owner.is_none() || !r.nodes.is_empty()) {
+                return Err("a private service needs a port and an owner, and no device list");
+            }
             if r.nodes.len() > MAX_RECORD_NODES || r.owner.as_ref().is_some_and(|o| o.len() > 128) {
                 return Err("record visibility list too large");
             }
@@ -115,7 +128,7 @@ mod tests {
             base_domain: Some("ts.example.com".into()),
             tailnet_label: Some("quiet-harbor".into()),
             upstream: vec!["1.1.1.1".into(), "2606:4700:4700::1111".into()],
-            records: vec![DnsRecord { name: "notes".into(), node: 3, owner: Some("alice".into()), nodes: vec![], port: None }],
+            records: vec![DnsRecord { name: "notes".into(), node: 3, owner: Some("alice".into()), nodes: vec![], port: None, private: false }],
         }
     }
 
@@ -147,14 +160,36 @@ mod tests {
     }
 
     #[test]
+    fn a_private_service_needs_a_port_and_only_an_owner() {
+        let record = |owner: Option<&str>, nodes: Vec<i64>, port| DnsRecord {
+            name: "pilot".into(),
+            node: 3,
+            owner: owner.map(Into::into),
+            nodes,
+            port,
+            private: true,
+        };
+        let with = |r: DnsRecord| TenantDns { records: vec![r], ..dns() };
+        assert!(with(record(Some("alice"), vec![], Some(8787))).validate().is_ok());
+        assert!(with(record(Some("alice"), vec![], None)).validate().is_err());
+        assert!(with(record(None, vec![], Some(8787))).validate().is_err());
+        assert!(with(record(Some("alice"), vec![9], Some(8787))).validate().is_err());
+
+        let json = serde_json::to_value(record(Some("alice"), vec![], Some(8787))).unwrap();
+        assert_eq!(json["private"], true);
+        let plain = serde_json::to_value(DnsRecord { private: false, ..record(Some("alice"), vec![], Some(8787)) }).unwrap();
+        assert!(plain.get("private").is_none(), "stored records of gateway services do not change");
+    }
+
+    #[test]
     fn record_visibility() {
-        let private = DnsRecord { name: "n".into(), node: 1, owner: Some("alice".into()), nodes: vec![], port: None };
+        let private = DnsRecord { name: "n".into(), node: 1, owner: Some("alice".into()), nodes: vec![], port: None, private: false };
         assert!(private.visible_to(5, Some("alice")));
         assert!(!private.visible_to(5, Some("bob")));
         assert!(!private.visible_to(5, None));
-        let listed = DnsRecord { name: "n".into(), node: 1, owner: Some("alice".into()), nodes: vec![9], port: None };
+        let listed = DnsRecord { name: "n".into(), node: 1, owner: Some("alice".into()), nodes: vec![9], port: None, private: false };
         assert!(listed.visible_to(9, Some("bob")));
-        let everyone = DnsRecord { name: "n".into(), node: 1, owner: None, nodes: vec![], port: None };
+        let everyone = DnsRecord { name: "n".into(), node: 1, owner: None, nodes: vec![], port: None, private: false };
         assert!(everyone.visible_to(7, None));
     }
 }

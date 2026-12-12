@@ -139,10 +139,8 @@ impl NetmapService {
         // HTTPS services open only two paths: viewers to the gateway, and the gateway to the published port.
         // These rules hold in both modes, so an ACL policy cannot block a published service.
         let mut rules = access.rules.clone();
-        if let Some(gw) = gateway {
-            let everyone: Vec<i64> = all_peers.iter().map(|p| p.node_id.as_i64()).chain([node_id.as_i64()]).filter(|id| *id != gw).collect();
-            rules.extend(service_rules(&dns, gw, &everyone));
-        }
+        let everyone: Vec<i64> = all_peers.iter().map(|p| p.node_id.as_i64()).chain([node_id.as_i64()]).filter(|id| Some(*id) != gateway).collect();
+        rules.extend(service_rules(&dns, gateway, &everyone));
         let view = member_view(node_id.as_i64(), detail.attrs.owner.as_deref(), &ipv4.to_string(), &all_peers, &rules);
         let (peers, packet_filter): (Vec<coord_core::PeerInfo>, Vec<FilterRule>) = if self_open {
             // An open device sees the other open devices, and the devices that the rules link it to.
@@ -217,7 +215,7 @@ impl NetmapService {
             peers_changed: None,
             peers_removed: None,
             derp_map: Some(derp_map),
-            dns_config: Some(dns_view(node_id.as_i64(), self_owner, &ipv4.to_string(), &peers, &dns, gateway, self.gateways.service_domain())),
+            dns_config: Some(dns_view(node_id.as_i64(), self_owner, &ipv4.to_string(), &peers, &dns, gateway, self.gateways.service_domain(), self.gateways.private_service_domain())),
             packet_filter: Some(packet_filter),
             domain: Some(domain),
             user_profiles: Some(user_profiles),

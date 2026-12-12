@@ -136,7 +136,7 @@ struct StoreServices {
 fn pick_record<'a>(records: &'a [DnsRecord], label: &str, node: i64, owner: Option<&str>) -> Option<&'a DnsRecord> {
     records
         .iter()
-        .filter(|r| r.name == label && r.port.is_some() && r.visible_to(node, owner))
+        .filter(|r| r.name == label && r.served_by_gateway() && r.visible_to(node, owner))
         .min_by_key(|r| {
             let public = !r.nodes.is_empty() || r.owner.is_none();
             (!public, !r.nodes.contains(&node), r.node, r.port)
@@ -182,7 +182,7 @@ impl CoordinatorState {
             return;
         }
         let dns = self.store.get_tenant_dns(tenant).await;
-        if dns.base_domain.is_none() || !dns.records.iter().any(|r| r.port.is_some()) {
+        if dns.base_domain.is_none() || !dns.records.iter().any(|r| r.served_by_gateway()) {
             return;
         }
         let offered = match &gateways {
@@ -355,6 +355,15 @@ impl CoordinatorState {
         self.caches.gateways.service_domain()
     }
 
+    /// Sets the domain of services whose TLS ends on the device (ADR-0041). Call once, before any netmap.
+    pub fn set_private_service_domain(&self, domain: String) -> bool {
+        self.caches.gateways.set_private_service_domain(domain)
+    }
+
+    pub fn private_service_domain(&self) -> Option<&str> {
+        self.caches.gateways.private_service_domain()
+    }
+
     /// True when this deployment serves named HTTPS services: here, or on a relay process when this process is control only.
     pub fn serves_named_services(&self) -> bool {
         self.gateways().is_some() || (!self.role.serves_relay() && self.caches.gateways.service_domain().is_some())
@@ -393,7 +402,7 @@ impl CoordinatorState {
         }
         let mut waiting = 0usize;
         for tenant in self.store.list_tenants().await {
-            if self.store.get_tenant_dns(tenant.id).await.records.iter().any(|r| r.port.is_some()) {
+            if self.store.get_tenant_dns(tenant.id).await.records.iter().any(|r| r.served_by_gateway()) {
                 waiting += 1;
             }
         }
@@ -414,7 +423,7 @@ mod tests {
     use super::*;
 
     fn record(name: &str, node: i64, owner: &str, nodes: &[i64], port: u16) -> DnsRecord {
-        DnsRecord { name: name.into(), node, owner: Some(owner.into()), nodes: nodes.to_vec(), port: Some(port) }
+        DnsRecord { name: name.into(), node, owner: Some(owner.into()), nodes: nodes.to_vec(), port: Some(port), private: false }
     }
 
     // Alice (node 10) posts a public "wiki" that Bob's laptop (node 30) is
@@ -447,6 +456,13 @@ mod tests {
         let mut plain = record("wiki", 10, "alice", &[], 1);
         plain.port = None;
         assert!(pick_record(&[plain], "wiki", 10, Some("alice")).is_none());
+    }
+
+    #[test]
+    fn the_gateway_does_not_serve_a_private_service() {
+        let mut private = record("pilot", 10, "alice", &[], 8787);
+        private.private = true;
+        assert!(pick_record(&[private], "pilot", 11, Some("alice")).is_none());
     }
 
     async fn tenant_with_devices() -> (Arc<Store>, TenantId, NodeId, Vec<(NodeId, Ipv4Addr)>) {

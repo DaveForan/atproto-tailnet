@@ -43,6 +43,8 @@ services:
       COORD_CONTROL_KEY_PATH: /var/lib/coordinator/control.key
       # HTTPS service names (ADR-0038). The relay service runs the gateway.
       COORD_SERVICE_DOMAIN: ${SERVICE_DOMAIN:-svc.${BASE_DOMAIN:?BASE_DOMAIN must be set}}
+      # Names of services whose TLS ends on the device (ADR-0041). Must end in .internal or .home.arpa
+      COORD_PRIVATE_SERVICE_DOMAIN: ${PRIVATE_SERVICE_DOMAIN:-svc.internal}
       # Devices without an auth key are sent here to sign in (ADR-0032)
       COORD_DEVICE_AUTH_URL: ${PUBLIC_URL:?PUBLIC_URL must be set}/device
       COORD_ADMIN_KEY: ${COORDINATOR_API_KEY:?COORDINATOR_API_KEY must be set}
@@ -92,6 +94,8 @@ services:
       COORD_GATEWAY_SECRET_PATH: /var/lib/relay/gateway.key
       # The gateway-certs service copies only the *.SERVICE_DOMAIN certificate
       COORD_SERVICE_DOMAIN: ${SERVICE_DOMAIN:-svc.${BASE_DOMAIN:?BASE_DOMAIN must be set}}
+      # Names of services whose TLS ends on the device (ADR-0041). Must end in .internal or .home.arpa
+      COORD_PRIVATE_SERVICE_DOMAIN: ${PRIVATE_SERVICE_DOMAIN:-svc.internal}
       COORD_GATEWAY_CERT: /certs/tls.crt
       COORD_GATEWAY_KEY: /certs/tls.key
       # Direct paths to the gateway (ADR-0029 phase 2). Off when empty.
