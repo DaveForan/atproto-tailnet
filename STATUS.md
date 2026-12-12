@@ -51,7 +51,7 @@ After the first start: sign in yourself before you share the URL, then connect C
 
 - A real Bluesky sign-in in production.
 - Named services at the new `svc` addresses with a real client outside the test stack.
-- Device-mode HTTPS on macOS, iOS, Android, Windows and a userspace client (Linux clients pass in `scripts/e2e-device-https.sh`).
+- Device-mode HTTPS on macOS, iOS, Android and Windows (Linux clients, kernel and userspace, pass in `scripts/e2e-device-https.sh`).
 
 ## Next steps
 

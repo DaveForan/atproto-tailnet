@@ -251,4 +251,6 @@ allow them with no policy. If yours does not, allow the node addresses.
 
 ## Requester addresses for device sign-in
 
+The app reads the client address from `X-Forwarded-For`. The base sets `TRUST_PROXY` to `1`: the app trusts the header from each direct peer. This is safe only when your network plugin enforces the NetworkPolicy, because then only the ingress controller reaches the app. In your overlay, set `TRUST_PROXY` to the address range of the ingress controller pods (comma-separated if more than one). Then a pod that reaches the app by another path cannot give a false client address.
+
 The coordinator records the address that starts a device sign-in and shows it on the approval page. Behind an ingress controller, the coordinator sees the controller pod as the peer. Set `COORD_TRUSTED_PROXIES` on the control deployment and on the relay StatefulSet to the CIDR of your ingress controller pods (comma-separated if more than one). The relay limits the connections from one client address: without this value all clients count as the controller, and one client can use up the limit. The coordinator then reads `X-Forwarded-For` only from those addresses. Without it, the page shows the controller address.

@@ -758,7 +758,8 @@ async fn node_keys_are_retired_on_every_delete_and_key_change() {
         // Prune keeps young rows and deletes rows of the given age.
         s.prune_retired_node_keys(Duration::days(400)).await.unwrap();
         assert_eq!(holder(nk_b).await, Some(mk_b.to_vec()), "{name}: young rows stay");
-        assert!(s.prune_retired_node_keys(Duration::ZERO).await.unwrap() >= 1, "{name}");
+        // PostgreSQL rounds the time of the trigger to the nearest second, so a row can be 1 s ahead.
+        assert!(s.prune_retired_node_keys(Duration::seconds(-5)).await.unwrap() >= 1, "{name}");
         assert_eq!(holder(nk_b).await, None, "{name}: pruned");
     }
 }

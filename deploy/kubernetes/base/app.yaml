@@ -42,7 +42,10 @@ spec:
             - { name: SKIP_MIGRATIONS, value: "1" }
             # The Ingress has static routes: there is no Caddy to configure
             - { name: CADDY_ADMIN_URL, value: "off" }
-            # One proxy (the ingress controller) is in front of the service
+            # One proxy (the ingress controller) is in front of the service.
+            # "1" trusts X-Forwarded-For from each direct peer. That is safe only while the
+            # NetworkPolicy lets no other pod connect. In your overlay, set the address range
+            # of the ingress controller pods instead (for example "10.42.0.0/16")
             - { name: TRUST_PROXY, value: "1" }
             - { name: COORDINATOR_URL, value: "http://tailnet-control:9443" }
             - name: DATABASE_URL

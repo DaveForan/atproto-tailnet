@@ -261,8 +261,9 @@ This ADR decides phase 1.
   resolves the name to the device and opens the service; an unknown name
   does not exist; the device of another member gets no name, no peer and no
   connection; the service refuses a client without the client certificate.
-  Not confirmed yet: macOS, iOS, Android, Windows, a userspace client, and
-  browsers with DNS over HTTPS or Android Private DNS.
+  A userspace client that serves on `localhost` works too (the recipe of the
+  guide). Not confirmed yet: macOS, iOS, Android, Windows, and browsers with
+  DNS over HTTPS or Android Private DNS.
 
 ## Open questions
 
