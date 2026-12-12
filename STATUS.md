@@ -14,7 +14,7 @@ Recent work, newest first:
 - **Handle resolution against forged DNS (ADR-0042).** A DNS answer for a handle counts only when the Bluesky API or `.well-known` (both TLS) gives the same DID. New compose service `resolver` (Unbound, DNSSEC validation, recursion from the root) for handle TXT lookups. Sign-in uses the same resolver.
 - **Dependency advisories.** snow 0.10.3, serde_json 1.0.157, url 2.5.9. RUSTSEC-2026-0620 (curve25519-dalek AVX-512) is ignored in `coordinator/.cargo/audit.toml`: it needs a nightly build, and we use X25519 only.
 - **Relay and gateway stall fix (`cce8b1c`, deployed to the relay 2026-12-05).** Named services no longer stall under concurrent downloads: two-lane client queues in the relay, write and ping timeouts, Reno in the gateway.
-- **End-to-end HTTPS for named services (ADR-0041, phase 1).** A web service on the private board can use the `device` mode: TLS ends on the member's device with a certificate from the member's own CA (`scripts/service-ca`), the name is `<name>.svc.internal`, and the relay carries ciphertext only. Not tested with a real client.
+- **End-to-end HTTPS for named services (ADR-0041, phase 1).** A web service on the private board can use the `device` mode: TLS ends on the member's device with a certificate from the member's own CA (`scripts/service-ca`), the name is `<name>.svc.internal`, and the relay carries ciphertext only. Optional client certificates stop a device that the coordinator adds. `scripts/e2e-device-https.sh` confirms it with real Linux clients; phones, macOS and browsers are not tested yet.
 - **Headscale mode removed (ADR-0040).** The Rust coordinator is the only control plane.
 - **Device admission (ADR-0039)** and **the dashboard in 8 pages.**
 - Earlier: gateway certificate scope (ADR-0038), OWASP fixes, refactors, comment pass, ADR-0037.
@@ -45,12 +45,13 @@ After the first start: sign in yourself before you share the URL, then connect C
 - Next deploy (ADR-0040): the service refuses to start without `COORDINATOR_URL` and `COORDINATOR_API_KEY` (`docker-compose.coordinator.yml` sets the URL and already requires the key). The `HEADSCALE_*` variables do nothing; remove them from `.env`. `HEADSCALE_NETWORK` is now `FEDERATION_RELAY_NETWORK` and matters only with federation on. API changes: no tenant start/stop, no `device-locks`, no `device-approvals`, no `PUT .../ip-config`, no hibernation setting.
 
 - Next deploy (ADR-0042): a new `resolver` container and `dns` network start. A handle that exists only in DNS, and that the Bluesky API does not know, no longer resolves for invitations; invite by DID.
-- Next deploy (ADR-0043, red-team fixes): a `web: true` service is reachable only at its HTTPS name, not at the tailnet address and port. The gateway adds `X-Tailnet-User-Did`; a service must accept connections from the gateway address only (shown on the Services page). Drizzle migrations `0046` (unique handles; of two accounts with one handle, the older shows its DID) and `0047` run. With a custom `EDGE_SUBNET`, set `CADDY_EDGE_IP` to an address in it. Webhooks work on port 443 only. New recovery codes have 20 characters; old codes stay valid. A device with a node key that another machine holds cannot register. The coordinator and relay images move to Alpine 3.24.
+- Next deploy (ADR-0043, red-team fixes): a `web: true` service is reachable only at its HTTPS name, not at the tailnet address and port. The gateway adds `X-Tailnet-User-Did`; a service must accept connections from the gateway address only (shown on the Services page). Drizzle migrations `0046` (unique handles; of two accounts with one handle, the older shows its DID) and `0047` run. With a custom `EDGE_SUBNET`, set `CADDY_EDGE_IP` to an address in it. Webhooks work on port 443 only. New recovery codes have 20 characters; old codes stay valid. A device with a node key that another machine holds cannot register. The coordinator and relay images move to Alpine 3.24. The coordinator adds the table `coord_retired_node_keys` (migration `019`): a removed device keeps its node key, and another machine cannot register it. If `FEDERATION_KEY_ENCRYPTION_KEY` is set and the log reports collective keys in an old form, start the app one time with `COLLECTIVE_KEY_UPGRADE=1`, then remove it; until then credentials are not issued.
 
 ## Not yet tested live
 
 - A real Bluesky sign-in in production.
 - Named services at the new `svc` addresses with a real client outside the test stack.
+- Device-mode HTTPS on macOS, iOS, Android, Windows and a userspace client (Linux clients pass in `scripts/e2e-device-https.sh`).
 
 ## Next steps
 

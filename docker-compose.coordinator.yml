@@ -242,6 +242,8 @@ services:
       LOG_LEVEL: ${LOG_LEVEL:-info}
       ATPROTO_PRIVATE_KEY: ${ATPROTO_PRIVATE_KEY:-}
       FEDERATION_KEY_ENCRYPTION_KEY: ${FEDERATION_KEY_ENCRYPTION_KEY:-}
+      # Set to 1 for one start only: stores old collective key forms again. Unset: old forms are refused
+      COLLECTIVE_KEY_UPGRADE: ${COLLECTIVE_KEY_UPGRADE:-}
       TENANT_PUBLIC_PORT: ${TENANT_PUBLIC_PORT:-}
       # Single-organisation self-hosting only: allow webhooks to private hosts
       WEBHOOK_ALLOW_PRIVATE: ${WEBHOOK_ALLOW_PRIVATE:-false}

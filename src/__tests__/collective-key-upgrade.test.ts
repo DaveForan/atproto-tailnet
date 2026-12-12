@@ -6,6 +6,11 @@ const HEX_KEY = "ab".repeat(32);
 vi.hoisted(() => {
   process.env.FEDERATION_KEY_ENCRYPTION_KEY = "ab".repeat(32);
 });
+const mode = vi.hoisted(() => ({ upgrade: true }));
+vi.mock("../config.js", async (orig) => {
+  const real = await orig<typeof import("../config.js")>();
+  return { ...real, config: new Proxy(real.config, { get: (t, k) => (k === "collectiveKeyUpgrade" ? mode.upgrade : t[k as keyof typeof t]) }) };
+});
 
 const { rows, sets } = vi.hoisted(() => ({ rows: [] as unknown[], sets: [] as Array<Record<string, string>> }));
 vi.mock("../db/index.js", () => {
@@ -29,6 +34,25 @@ const pem = crypto.generateKeyPairSync("ed25519").privateKey.export({ format: "p
 beforeEach(() => {
   rows.length = 0;
   sets.length = 0;
+  mode.upgrade = true;
+});
+
+describe("old collective key forms without the upgrade start", () => {
+  it.each([
+    ["plain", encryptPrivateKey(pem)],
+    ["encrypted but unbound", encryptPrivateKey(pem, HEX_KEY)],
+  ])("a %s row is refused and not written", async (_name, stored) => {
+    mode.upgrade = false;
+    rows.push({ did: "did:web:x:collective:a", encryptedPrivateKey: stored });
+    await expect(loadCollectiveKeyPair(T)).rejects.toThrow(/COLLECTIVE_KEY_UPGRADE/);
+    expect(sets).toHaveLength(0);
+  });
+
+  it("a bound row loads", async () => {
+    mode.upgrade = false;
+    rows.push({ did: "d", encryptedPrivateKey: encryptPrivateKey(pem, HEX_KEY, collectiveKeyAad(T)) });
+    expect(await loadCollectiveKeyPair(T)).not.toBeNull();
+  });
 });
 
 describe("collective key upgrade on load", () => {

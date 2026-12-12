@@ -1260,6 +1260,7 @@ async fn register_collective_did(state: &Arc<CoordinatorState>, slug: &str, did:
 async fn federation_hello_missing_recipient_header() {
     let (app, _) = setup();
     let hello = serde_json::json!({
+        "type": "HELLO",
         "collectiveDid": "did:web:example.com:collective:remote",
         "federationType": "peer",
         "offeredCidrs": ["100.64.1.0/24"],
@@ -1287,6 +1288,7 @@ async fn federation_hello_missing_recipient_header() {
 async fn federation_hello_unknown_recipient() {
     let (app, _) = setup();
     let hello = serde_json::json!({
+        "type": "HELLO",
         "collectiveDid": "did:web:example.com:collective:remote",
         "federationType": "peer",
         "offeredCidrs": ["100.64.1.0/24"],
@@ -1339,6 +1341,7 @@ async fn federation_hello_valid_returns_challenge() {
     state.federation_inbound().store().create_link(link).await.unwrap();
 
     let hello = serde_json::json!({
+        "type": "HELLO",
         "collectiveDid": remote_did,
         "federationType": "peer",
         "offeredCidrs": ["100.64.1.0/24"],
@@ -1373,6 +1376,7 @@ async fn federation_link_request_creates_pending() {
     register_collective_did(&state, "fed-link-req", local_did).await;
 
     let link_req = serde_json::json!({
+        "type": "LINK_REQUEST",
         "messageId": uuid::Uuid::new_v4().to_string(),
         "collectiveDid": remote_did,
         "brokerUrl": "https://93.184.216.34/broker",
@@ -1428,6 +1432,7 @@ async fn federation_link_request_rejects_when_active_link_exists() {
 
     // A new link request from the same peer is refused.
     let link_req = serde_json::json!({
+        "type": "LINK_REQUEST",
         "messageId": uuid::Uuid::new_v4().to_string(),
         "collectiveDid": remote_did,
         "brokerUrl": "https://93.184.216.34/broker",
@@ -4271,4 +4276,172 @@ async fn a_map_request_cannot_copy_a_peers_disco_key_or_name_another_node_key() 
 
     let other = serde_json::json!({ "NodeKey": format!("nodekey:{}", hex::encode([0xEEu8; 32])) });
     assert!(map(203, other).await.is_err(), "a map request for another node key is refused");
+}
+
+// A freed node key stays with its last machine: a peer that saw the key must not take it.
+#[tokio::test]
+async fn a_freed_node_key_stays_with_its_last_machine() {
+    let (_, state) = setup();
+    let t = create_test_tenant(&state, "retired-keys").await;
+    let key = state.store().create_preauth_key(t, true).await.unwrap();
+    let hi = |name: &str| serde_json::json!({ "Hostname": name, "OS": "linux" });
+    let (a, b) = (210u8, 220u8);
+
+    assert_eq!(register_raw(&state, a, 211, None, Some(&key), hi("a")).await["MachineAuthorized"], true);
+    assert_eq!(register_raw(&state, b, 221, None, Some(&key), hi("b")).await["MachineAuthorized"], true);
+
+    // A rotates away from key 211: B cannot register it.
+    assert_eq!(register_raw(&state, a, 212, Some(211), None, hi("a")).await["MachineAuthorized"], true);
+    let refused = register_raw(&state, b, 211, Some(221), Some(&key), hi("b")).await;
+    assert!(refused["Error"].as_str().unwrap_or("").contains("another machine"), "{refused}");
+    let b_id = node_id_of(&state, b).await;
+    let b_key = state.store().get_node_info(coord_core::NodeId::new(b_id)).await.unwrap().info.node_key;
+    assert_eq!(b_key, vec![221u8; 32], "the refused registration changes nothing");
+
+    // A is removed: B cannot register A's last key, with or without a rotation.
+    let a_id = state.store().get_node_by_machine_key(&[a; 32]).await.unwrap();
+    state.store().delete_node(a_id).await.unwrap();
+    for old in [None, Some(221)] {
+        let refused = register_raw(&state, b, 212, old, Some(&key), hi("b")).await;
+        assert!(refused["Error"].as_str().unwrap_or("").contains("another machine"), "{refused}");
+    }
+    // A new machine cannot take it either, and its single-use key stays unused.
+    let single = state.store().create_preauth_key(t, false).await.unwrap();
+    let refused = register_raw(&state, 230, 212, None, Some(&single), hi("c")).await;
+    assert!(refused["Error"].as_str().unwrap_or("").contains("another machine"), "{refused}");
+    assert!(state.store().get_node_by_machine_key(&[230; 32]).await.is_none());
+    assert!(state.store().validate_preauth_key(&single).await.is_some(), "the refusal must not consume the key");
+
+    // A comes back with its old key, and may also go back to the key it rotated away from.
+    assert_eq!(register_raw(&state, a, 212, None, Some(&key), hi("a")).await["MachineAuthorized"], true);
+    let a_id = state.store().get_node_by_machine_key(&[a; 32]).await.unwrap();
+    assert_eq!(state.store().get_node_info(a_id).await.unwrap().info.node_key, vec![212u8; 32]);
+    assert_eq!(register_raw(&state, a, 211, Some(212), None, hi("a")).await["MachineAuthorized"], true);
+    assert_eq!(state.store().get_node_info(a_id).await.unwrap().info.node_key, vec![211u8; 32]);
+}
+
+#[tokio::test]
+async fn the_sweeper_releases_only_old_retired_node_keys() {
+    let (_, state) = setup();
+    let t = create_test_tenant(&state, "retired-prune").await;
+    let key = state.store().create_preauth_key(t, true).await.unwrap();
+    let hi = serde_json::json!({ "Hostname": "a", "OS": "linux" });
+    register_raw(&state, 240, 241, None, Some(&key), hi.clone()).await;
+    let id = state.store().get_node_by_machine_key(&[240; 32]).await.unwrap();
+    state.store().delete_node(id).await.unwrap();
+
+    assert_eq!(coord_api::prune_retired_node_keys(&state, coord_api::RETIRED_NODE_KEY_RETENTION).await, 0);
+    let refused = register_raw(&state, 250, 241, None, Some(&key), hi.clone()).await;
+    assert!(refused["Error"].as_str().unwrap_or("").contains("another machine"), "{refused}");
+
+    assert_eq!(coord_api::prune_retired_node_keys(&state, std::time::Duration::ZERO).await, 1);
+    assert_eq!(register_raw(&state, 250, 241, None, Some(&key), hi).await["MachineAuthorized"], true);
+}
+
+/// A stand-in signature scheme that binds the exact payload: the signature is the hex of the signed bytes.
+struct PayloadBoundCallbacks;
+
+#[async_trait::async_trait]
+impl coord_federation::HandshakeCallbacks for PayloadBoundCallbacks {
+    async fn sign(&self, payload: &str) -> Result<String, coord_core::CoordError> {
+        Ok(hex::encode(payload))
+    }
+    async fn verify_signature(&self, _did: &str, payload: &str, signature: &str) -> Result<bool, coord_core::CoordError> {
+        Ok(signature == hex::encode(payload))
+    }
+    async fn evaluate_policy(&self, _remote_did: &str, _federation_type: &coord_federation::protocol::FederationType) -> Result<bool, coord_core::CoordError> {
+        Ok(true)
+    }
+    fn get_local_routes(&self) -> Vec<coord_federation::protocol::RouteAnnouncement> {
+        vec![]
+    }
+}
+
+// The routes verify the signature over the JSON as received, not over a copy that keeps only known members.
+#[tokio::test]
+async fn federation_routes_verify_the_received_message() {
+    let state = Arc::new(
+        CoordinatorState::builder(coord_noise::generate_control_key())
+            .with_admin_api_key(Some(TEST_ADMIN_KEY.to_string()))
+            .with_federation_enabled(true)
+            .with_federation_callbacks(Arc::new(PayloadBoundCallbacks))
+            .build(),
+    );
+    let app = coord_api::router(state.clone());
+    let local_did = "did:web:local.mesh:collective:raw-verify";
+    let remote_did = "did:web:remote.mesh:collective:raw-src";
+    let tenant = register_collective_did(&state, "fed-raw-verify", local_did).await;
+
+    let signed = |extra: Option<(&str, serde_json::Value)>| {
+        let mut msg = serde_json::json!({
+            "type": "LINK_REQUEST",
+            "messageId": uuid::Uuid::new_v4().to_string(),
+            "collectiveDid": remote_did,
+            "brokerUrl": "https://93.184.216.34/broker",
+            "collectiveName": "Remote Source",
+            "federationType": "peer",
+            "offeredCidrs": ["100.64.2.0/24"],
+            "capabilities": [],
+            "timestamp": clock::to_rfc3339(clock::now())
+        });
+        if let Some((member, value)) = extra {
+            msg[member] = value;
+        }
+        msg["signature"] = hex::encode(coord_federation::auth::signed_payload(&msg, local_did).unwrap()).into();
+        msg
+    };
+    let post = |msg: serde_json::Value| {
+        let app = app.clone();
+        async move {
+            let resp = app.oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/federation/messages/link-request")
+                    .header("content-type", "application/json")
+                    .header("CFP-Recipient", local_did)
+                    .body(Body::from(msg.to_string()))
+                    .unwrap(),
+            ).await.unwrap();
+            resp.status()
+        }
+    };
+
+    // A member appended after signing, modelled or not.
+    for (member, value) in [("extra", serde_json::json!("x")), ("message", serde_json::json!("added later"))] {
+        let mut tampered = signed(None);
+        tampered[member] = value;
+        assert_eq!(post(tampered).await, StatusCode::FORBIDDEN, "{member}");
+    }
+    // A wire `aud` member, appended or signed as an ordinary member.
+    let mut with_aud = signed(None);
+    with_aud["aud"] = local_did.into();
+    assert_eq!(post(with_aud).await, StatusCode::FORBIDDEN);
+    let mut aud_signed = signed(None);
+    aud_signed["aud"] = local_did.into();
+    aud_signed["signature"] = hex::encode(coord_federation::canonical::canonicalize(&{
+        let mut unsigned = aud_signed.clone();
+        unsigned.as_object_mut().unwrap().remove("signature");
+        unsigned
+    }).unwrap()).into();
+    assert_eq!(post(aud_signed).await, StatusCode::FORBIDDEN);
+    // No signature, and a message of another type.
+    let mut unsigned = signed(None);
+    unsigned.as_object_mut().unwrap().remove("signature");
+    assert_eq!(post(unsigned).await, StatusCode::FORBIDDEN);
+    let mut other_type = signed(None);
+    other_type["type"] = "LINK_ACCEPT".into();
+    assert_eq!(post(other_type).await, StatusCode::BAD_REQUEST);
+    // A verified message that lacks a required member.
+    let mut incomplete = signed(None);
+    incomplete.as_object_mut().unwrap().remove("brokerUrl");
+    incomplete["signature"] = hex::encode(coord_federation::auth::signed_payload(&incomplete, local_did).unwrap()).into();
+    assert_eq!(post(incomplete).await, StatusCode::BAD_REQUEST);
+    assert_eq!(post(serde_json::json!(["not", "an", "object"])).await, StatusCode::BAD_REQUEST);
+
+    let pending = state.federation_inbound().store().count_pending_incoming(tenant).await.unwrap();
+    assert_eq!(pending, 0, "no refused message made a link");
+
+    // A signed member this coordinator does not model is accepted, and so is the plain message.
+    assert_eq!(post(signed(Some(("futureMember", serde_json::json!({ "a": [1, 2] }))))).await, StatusCode::CREATED);
+    assert_eq!(state.federation_inbound().store().count_pending_incoming(tenant).await.unwrap(), 1);
 }

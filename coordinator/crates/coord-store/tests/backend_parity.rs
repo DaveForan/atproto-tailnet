@@ -46,6 +46,21 @@ impl RawDb {
         }
     }
 
+    async fn retired_rows(&self, node_key: &[u8]) -> i64 {
+        match self {
+            RawDb::Sqlite(p) => sqlx::query_scalar("SELECT COUNT(*) FROM coord_retired_node_keys WHERE node_key = ?1")
+                .bind(node_key)
+                .fetch_one(p)
+                .await
+                .unwrap(),
+            RawDb::Pg(p) => sqlx::query_scalar("SELECT COUNT(*) FROM coord_retired_node_keys WHERE node_key = $1")
+                .bind(node_key)
+                .fetch_one(p)
+                .await
+                .unwrap(),
+        }
+    }
+
     async fn stored_key_columns(&self, t: TenantId) -> Vec<(String, String)> {
         match self {
             RawDb::Sqlite(p) => sqlx::query_as("SELECT key, key_prefix FROM coord_preauth_keys WHERE tenant_id = ?1")
@@ -649,6 +664,102 @@ async fn node_lookup_by_node_key() {
             .unwrap();
         assert_eq!(s.get_node_by_node_key(&node_key).await, Some(id), "{}", b.name);
         assert_eq!(s.get_node_by_node_key(&rand_bytes::<32>()).await, None, "{}", b.name);
+    }
+}
+
+// One test holds every retired-key scenario: the prune at its end deletes rows of the shared PostgreSQL database.
+#[tokio::test]
+async fn node_keys_are_retired_on_every_delete_and_key_change() {
+    for b in backends().await {
+        let s = &b.store;
+        let name = b.name;
+        let t = tenant(s, "retired").await;
+        let add = |owner: Option<&str>, ephemeral: bool| {
+            let reg = NodeRegistration { owner: owner.map(Into::into), ephemeral, ..Default::default() };
+            async move {
+                let mk = rand_bytes::<32>();
+                let node = info("retire", mk);
+                let nk: [u8; 32] = node.node_key.clone().try_into().unwrap();
+                let (id, _, generation) = s.register_node_with(t, mk, node, reg).await.unwrap();
+                (id, mk, nk, generation)
+            }
+        };
+        let holder = |nk: [u8; 32]| async move { s.retired_node_key_holder(&nk).await };
+
+        // A live key is not retired.
+        let (id, mk, nk, _) = add(None, false).await;
+        assert_eq!(holder(nk).await, None, "{name}: live key");
+
+        // Rotation retires the old key.
+        let nk2 = rand_bytes::<32>();
+        s.rotate_node_key(&mk, &nk, &nk2).await.unwrap();
+        assert_eq!(holder(nk).await, Some(mk.to_vec()), "{name}: rotate");
+        assert_eq!(holder(nk2).await, None, "{name}: the new key is live");
+
+        // A registration of the same machine with another key retires the key before it.
+        let mut again = info("retire", mk);
+        let nk3: [u8; 32] = again.node_key.clone().try_into().unwrap();
+        s.register_node_with(t, mk, again.clone(), NodeRegistration::default()).await.unwrap();
+        assert_eq!(holder(nk2).await, Some(mk.to_vec()), "{name}: re-register with a new key");
+        // The same key again retires nothing.
+        again.hostname = "retire-renamed".into();
+        s.register_node_with(t, mk, again, NodeRegistration::default()).await.unwrap();
+        assert_eq!(holder(nk3).await, None, "{name}: re-register with the same key");
+        // A rotation to the current key retires nothing.
+        s.rotate_node_key(&mk, &nk2, &nk3).await.unwrap();
+        assert_eq!(holder(nk3).await, None, "{name}: rotate to the same key");
+
+        // Single delete.
+        s.delete_node(id).await.unwrap();
+        assert_eq!(holder(nk3).await, Some(mk.to_vec()), "{name}: delete_node");
+
+        // The machine comes back with its retired key: the row stays, and a later removal keeps the holder.
+        let mut back = info("retire", mk);
+        back.node_key = nk3.to_vec();
+        let (id, _, _) = s.register_node_with(t, mk, back, NodeRegistration::default()).await.unwrap();
+        assert_eq!(holder(nk3).await, Some(mk.to_vec()), "{name}: re-register a retired key");
+        s.delete_node(id).await.unwrap();
+        assert_eq!(holder(nk3).await, Some(mk.to_vec()), "{name}: second removal");
+
+        // Delete by owner.
+        let (_, mk, nk, _) = add(Some("bob"), false).await;
+        assert_eq!(s.delete_nodes_by_owner(t, "bob").await.unwrap().len(), 1, "{name}");
+        assert_eq!(holder(nk).await, Some(mk.to_vec()), "{name}: delete_nodes_by_owner");
+
+        // Ephemeral sweep.
+        let (id, mk, nk, generation) = add(None, true).await;
+        s.set_node_offline_if_current(id, generation).await.unwrap();
+        s.delete_stale_ephemeral_nodes(Duration::ZERO).await.unwrap();
+        assert!(s.get_node_tenant(id).await.is_none(), "{name}");
+        assert_eq!(holder(nk).await, Some(mk.to_vec()), "{name}: ephemeral sweep");
+
+        // Tenant deletion.
+        let (id, mk, nk, _) = add(None, false).await;
+        let (_, mk_b, nk_b, _) = add(None, false).await;
+        s.delete_tenant(t).await.unwrap();
+        assert!(s.get_node_tenant(id).await.is_none(), "{name}");
+        assert_eq!(holder(nk).await, Some(mk.to_vec()), "{name}: delete_tenant");
+        assert_eq!(holder(nk_b).await, Some(mk_b.to_vec()), "{name}: delete_tenant, second node");
+
+        // The last holder wins when another machine held the key later.
+        if let Some(raw) = &b.raw {
+            let t2 = tenant(s, "retired-dup").await;
+            let other = rand_bytes::<32>();
+            let mut copy = info("copy", other);
+            copy.node_key = nk.to_vec();
+            let (copy_id, _, _) = s.register_node_with(t2, other, copy, NodeRegistration::default()).await.unwrap();
+            s.delete_node(copy_id).await.unwrap();
+            assert_eq!(holder(nk).await, Some(other.to_vec()), "{name}: most recent holder");
+            assert_eq!(raw.retired_rows(&nk).await, 1, "{name}: one row per node key");
+        }
+
+        assert_eq!(holder(rand_bytes::<32>()).await, None, "{name}: unknown key");
+
+        // Prune keeps young rows and deletes rows of the given age.
+        s.prune_retired_node_keys(Duration::days(400)).await.unwrap();
+        assert_eq!(holder(nk_b).await, Some(mk_b.to_vec()), "{name}: young rows stay");
+        assert!(s.prune_retired_node_keys(Duration::ZERO).await.unwrap() >= 1, "{name}");
+        assert_eq!(holder(nk_b).await, None, "{name}: pruned");
     }
 }
 

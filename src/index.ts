@@ -43,7 +43,7 @@ import { csrfProtection } from "./auth/middleware.js";
 import { oauthRouter, mcpRouter, isInternalMcpCall } from "./mcp/index.js";
 import { mcpConnectionsRouter } from "./routes/mcp-connections.js";
 import { startHealthMonitor, stopHealthMonitor } from "./orchestrator/monitor.js";
-import { startBroker, stopBroker } from "./orchestrator/federation-broker.js";
+import { startBroker, stopBroker, checkStoredCollectiveKeys } from "./orchestrator/federation-broker.js";
 import { startAbuseSweep, stopAbuseSweep } from "./federation/abuse.js";
 import { reconcileTenantRouting } from "./orchestrator/caddy.js";
 import { logger } from "./logger.js";
@@ -245,6 +245,7 @@ const server = app.listen(config.port, () => {
   // One replica does the background work; the others take over if it stops
   void startLeaderElection();
   startHealthMonitor();
+  void checkStoredCollectiveKeys().catch((err) => logger.error({ err }, "could not check the stored collective keys"));
   if (config.federationEnabled) startBroker();
   startAbuseSweep();
   void reconcileTenantRouting();

@@ -538,6 +538,25 @@ impl Store {
         }
     }
 
+    /// The machine key of the last holder of a node key that no node holds now.
+    /// A key is retired when its node is deleted or gets another node key.
+    pub async fn retired_node_key_holder(&self, node_key: &[u8]) -> Option<Vec<u8>> {
+        match self {
+            Store::Memory(m) => m.retired_node_key_holder(node_key),
+            Store::Pg(p) => p.retired_node_key_holder(node_key).await,
+            Store::Sqlite(s) => s.retired_node_key_holder(node_key).await,
+        }
+    }
+
+    /// Deletes retired node keys that are at least `max_age` old. Returns the number of rows deleted.
+    pub async fn prune_retired_node_keys(&self, max_age: Duration) -> Result<u64, CoordError> {
+        match self {
+            Store::Memory(m) => m.prune_retired_node_keys(max_age),
+            Store::Pg(p) => p.prune_retired_node_keys(max_age).await,
+            Store::Sqlite(s) => s.prune_retired_node_keys(max_age).await,
+        }
+    }
+
     pub async fn get_peers(&self, tenant_id: TenantId, exclude_node: NodeId) -> Vec<PeerInfo> {
         match self {
             Store::Memory(m) => m.get_peers(tenant_id, exclude_node),

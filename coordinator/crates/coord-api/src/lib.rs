@@ -189,6 +189,26 @@ pub async fn sweep_ephemeral_nodes(state: &Arc<CoordinatorState>, max_offline: s
     }
 }
 
+/// A retired node key stays reserved for its last machine this long.
+pub const RETIRED_NODE_KEY_RETENTION: std::time::Duration = std::time::Duration::from_secs(400 * 24 * 60 * 60);
+
+/// Deletes retired node keys older than `max_age`. Returns the number of keys released.
+pub async fn prune_retired_node_keys(state: &Arc<CoordinatorState>, max_age: std::time::Duration) -> u64 {
+    let max_age = coord_core::clock::Duration::try_from(max_age).unwrap_or(coord_core::clock::Duration::MAX);
+    match state.store.prune_retired_node_keys(max_age).await {
+        Ok(released) => {
+            if released > 0 {
+                tracing::info!(count = released, "released old retired node keys");
+            }
+            released
+        }
+        Err(e) => {
+            tracing::warn!(error = %e, "retired node key prune failed");
+            0
+        }
+    }
+}
+
 pub fn spawn_ephemeral_sweeper(state: Arc<CoordinatorState>) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
         let mut interval = tokio::time::interval(EPHEMERAL_SWEEP_INTERVAL);
@@ -196,6 +216,7 @@ pub fn spawn_ephemeral_sweeper(state: Arc<CoordinatorState>) -> tokio::task::Joi
         loop {
             interval.tick().await;
             sweep_ephemeral_nodes(&state, EPHEMERAL_OFFLINE_GRACE).await;
+            prune_retired_node_keys(&state, RETIRED_NODE_KEY_RETENTION).await;
         }
     })
 }

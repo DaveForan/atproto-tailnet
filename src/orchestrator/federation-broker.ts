@@ -529,6 +529,35 @@ export function publicKeyFingerprint(publicKeyJwk: JsonWebKey): Promise<string> 
 }
 
 /** Additional authenticated data that binds a stored private key to its tailnet. */
+/**
+ * Start-up check of the stored collective keys when an encryption key is set.
+ * With `COLLECTIVE_KEY_UPGRADE=1` it stores each old form again in the bound form.
+ * Without it, it reports the rows that the service will refuse.
+ */
+export async function checkStoredCollectiveKeys(): Promise<void> {
+  const hexKey = config.federationKeyEncryptionKey;
+  if (!hexKey) return;
+  const rows = await db
+    .select({ tenantId: collectiveDids.tenantId, encryptedPrivateKey: collectiveDids.encryptedPrivateKey })
+    .from(collectiveDids);
+  const old = rows.filter((r) => storedKeyNeedsUpgrade(r.encryptedPrivateKey, hexKey));
+  if (!config.collectiveKeyUpgrade) {
+    if (old.length > 0) {
+      logger.error(
+        { count: old.length },
+        "*** COLLECTIVE PRIVATE KEYS IN AN OLD FORM ARE REFUSED. Start one time with COLLECTIVE_KEY_UPGRADE=1, then remove it. ***",
+      );
+    }
+    return;
+  }
+  for (const row of old) {
+    await loadCollectiveKeyPair(row.tenantId).catch((err) =>
+      logger.error({ tenantId: row.tenantId, err }, "could not upgrade a collective private key"),
+    );
+  }
+  logger.warn({ upgraded: old.length }, "COLLECTIVE_KEY_UPGRADE is set. Remove it now: while it is set, old key forms are accepted.");
+}
+
 export function collectiveKeyAad(tenantId: string): string {
   return `collective-key:${tenantId}`;
 }
@@ -554,9 +583,14 @@ export async function loadCollectiveKeyPair(tenantId: string): Promise<{
 
   const hexKey = config.federationKeyEncryptionKey;
   const aad = collectiveKeyAad(tenantId);
-  // Rows written before the key was set, or before the tenant binding, are read once and stored again below.
-  const pem = decryptPrivateKey(row.encryptedPrivateKey, hexKey, { aad, allowPlaintext: true });
-  if (storedKeyNeedsUpgrade(row.encryptedPrivateKey, hexKey)) {
+  const old = storedKeyNeedsUpgrade(row.encryptedPrivateKey, hexKey);
+  // Security: an old form (plain, or not bound to the tailnet) proves nothing about who wrote the row.
+  // It is read only in the one start that the operator marks for the upgrade.
+  if (old && !config.collectiveKeyUpgrade) {
+    throw new Error("Collective private key is stored in an old form. Start the service one time with COLLECTIVE_KEY_UPGRADE=1");
+  }
+  const pem = decryptPrivateKey(row.encryptedPrivateKey, hexKey, { aad, allowPlaintext: old });
+  if (old) {
     await db
       .update(collectiveDids)
       .set({ encryptedPrivateKey: encryptPrivateKey(pem, hexKey, aad) })

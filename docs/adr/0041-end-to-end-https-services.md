@@ -250,7 +250,19 @@ This ADR decides phase 1.
   would be open to every device.
 - The coordinator stores `private` only when it is true. Records of gateway
   services do not change.
-- No real client has confirmed the names yet. The open questions below stay.
+- Phase 3 (client certificates) is built as a recipe: `scripts/service-ca
+  client <device>` and the Caddy `client_auth` setting in the guide. A service
+  that requires a client certificate refuses a node that the coordinator
+  adds. A test with a real Caddy confirmed it: no certificate, a certificate
+  of another CA, and the server certificate are all refused. The coordinator
+  has no part in this.
+- `scripts/e2e-device-https.sh` runs the full path with real Tailscale clients
+  (Linux, kernel mode, in containers). It confirmed: the owner's device
+  resolves the name to the device and opens the service; an unknown name
+  does not exist; the device of another member gets no name, no peer and no
+  connection; the service refuses a client without the client certificate.
+  Not confirmed yet: macOS, iOS, Android, Windows, a userspace client, and
+  browsers with DNS over HTTPS or Android Private DNS.
 
 ## Open questions
 

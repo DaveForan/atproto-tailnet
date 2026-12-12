@@ -12,11 +12,14 @@ usage() {
 Usage:
   service-ca init [--domain svc.internal] [--dir ~/.config/tailnet-service-ca]
   service-ca issue <name> [--domain <domain>] [--dir <dir>] [--days N]
+  service-ca client <device> [--dir <dir>] [--days N]
 
 init   Creates the CA key and the CA certificate. The certificate permits only
        names under the domain. It never replaces a CA that exists.
 issue  Creates a key and a certificate for <name>.<domain> (397 days at most).
        It replaces an earlier key and certificate of the same name.
+client Creates a client certificate for one device (mutual TLS). A service
+       that requires it refuses every device without one.
 EOF
   exit 2
 }
@@ -45,7 +48,7 @@ while [ $# -gt 0 ]; do
     -h|--help) usage ;;
     -*) die "unknown option: $1" ;;
     *)
-      [ "$cmd" = "issue" ] && [ -z "$name" ] || usage
+      { [ "$cmd" = "issue" ] || [ "$cmd" = "client" ]; } && [ -z "$name" ] || usage
       name=$1
       shift
       ;;
@@ -144,6 +147,46 @@ EOF
     echo "Key: $key"
     echo "Name: $host"
     openssl x509 -in "$crt" -noout -enddate | sed 's/^notAfter=/Expires: /'
+    ;;
+
+  client)
+    # A certificate that a device shows to the service (mutual TLS). The service then refuses
+    # every client without one, also a node that the coordinator adds to the tailnet.
+    [ -n "$name" ] || usage
+    printf '%s' "$name" | grep -Eq "^${label}$" || die "the device label must be one DNS label (lowercase letters, digits, hyphens): $name"
+    [ -r "$ca_key" ] && [ -r "$ca_crt" ] || die "no CA in $dir. Run: service-ca init"
+    printf '%s' "$days" | grep -Eq '^[1-9][0-9]{0,2}$' && [ "$days" -le "$MAX_DAYS" ] || die "--days must be a number from 1 to $MAX_DAYS"
+
+    base="$dir/client-$name"
+    work=$(mktemp -d "$dir/.client.XXXXXX")
+    trap 'rm -rf "$work"' EXIT
+    cat >"$work/ext" <<EOF
+basicConstraints = critical, CA:FALSE
+keyUsage = critical, digitalSignature
+extendedKeyUsage = clientAuth
+subjectKeyIdentifier = hash
+authorityKeyIdentifier = keyid
+EOF
+    openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-256 -out "$work/key" 2>/dev/null
+    openssl req -new -sha256 -key "$work/key" -subj "/CN=client-$name" -out "$work/csr"
+    serial=$(openssl rand -hex 16)
+    openssl x509 -req -sha256 -in "$work/csr" -CA "$ca_crt" -CAkey "$ca_key" -set_serial "0x$serial" \
+      -days "$days" -extfile "$work/ext" -out "$work/crt" 2>/dev/null
+    openssl verify -purpose sslclient -CAfile "$ca_crt" "$work/crt" >/dev/null || die "the new certificate does not verify against the CA"
+    # Phones and browsers import the key and the certificate as one PKCS#12 file with a password
+    openssl rand -base64 18 >"$work/pass"
+    openssl pkcs12 -export -inkey "$work/key" -in "$work/crt" -name "client-$name" -passout "file:$work/pass" -out "$work/p12"
+    chmod 600 "$work/key" "$work/p12" "$work/pass"
+    chmod 644 "$work/crt"
+    mv -f "$work/key" "$base.key"
+    mv -f "$work/crt" "$base.crt"
+    mv -f "$work/p12" "$base.p12"
+    mv -f "$work/pass" "$base.p12.pass"
+    echo "Client certificate: $base.crt"
+    echo "Client key: $base.key"
+    echo "For import on a device: $base.p12 (the password is in $base.p12.pass)"
+    echo "Move the files to the client device, then delete them here."
+    openssl x509 -in "$base.crt" -noout -enddate | sed 's/^notAfter=/Expires: /'
     ;;
 
   *) usage ;;

@@ -79,8 +79,9 @@ approver must confirm one more statement.
   scanner), a delivery id that the signature covers.
 - Recovery codes: 20 characters, stored as HMAC with a key from
   `SESSION_SECRET`. Old codes stay valid.
-- Collective keys: `v2:` ciphertext bound to the tenant. A plaintext or old
-  key is encrypted again on load.
+- Collective keys: `v2:` ciphertext bound to the tenant. With an encryption
+  key set, the service refuses a plaintext or old key. One start with
+  `COLLECTIVE_KEY_UPGRADE=1` stores the old keys again in the new form.
 - `/credentials/verify` answers `valid: false` for an issuer that this
   instance does not host.
 - DID documents: the `id` must match, the signing key comes from
@@ -125,30 +126,40 @@ found no fault of high severity. These faults are fixed:
   limit counted all clients as one address.
 - `scripts/service-ca`: arguments with a line break are refused, and the CA
   permits no IP address names.
+- Rust inbound federation verified a copy of the message that kept only the
+  known members. It now verifies the bytes it received, refuses a sent `aud`
+  member, and reads the message only after the signature is good.
+
+These gaps from the first report are closed too:
+
+- A freed node key stays with its last machine. The store records each node
+  key that a removed or rotated machine held (`coord_retired_node_keys`,
+  written by database triggers), and registration refuses that key from
+  another machine. Rows older than 400 days are removed.
+- Old collective key forms are refused unless the operator marks one start
+  for the upgrade (`COLLECTIVE_KEY_UPGRADE=1`).
+- A device-mode service can require a client certificate
+  (`scripts/service-ca client`). It then refuses a node that the coordinator
+  adds to the tailnet.
 
 ## Accepted risks
 
 - **No unique database index on node keys.** A migration could fail on data
-  that exists. The registration check and "oldest machine wins" on lookup do
-  the work.
+  that exists. The registration checks (a live key, and a retired key) and
+  "oldest machine wins" on lookup do the work. Two registrations at the same
+  instant could both pass only for a key that no machine ever held, and no
+  peer knows such a key.
 - **The relay database role** can still write its own DERP region and send
   notifications. The relay registers itself; this is inherent in ADR-0027.
 - **Gateway endpoint offers** (region, address) are not validated against the
   relay. A wrong offer makes the path slower, not readable.
 - **An auth key is used up before the owner-lock check.** A refused
-  registration costs the key.
+  registration costs the key. This is kept: a key that a locked owner did not
+  use on their own machine is possibly stolen, and it must not work again.
 - **Caddy admin traffic** uses the same network as the app. The admin listener
   has a fixed address and only the app is on that network.
 - **The DNS provider token** can edit the whole zone when the provider has no
   narrower scope. The deploy guides tell the operator to restrict it.
-- **Old collective key forms are still read.** A plaintext or unbound key row
-  is accepted once and stored again in the bound form. A database writer can
-  use this path. The same writer can also replace the public key in the row,
-  so the binding is defence in depth only.
-- **A freed node key can be taken.** After a device is removed, a peer that
-  saw its node key can register that key on its own machine. The removed
-  machine then cannot register again until it makes a new key (log out, log
-  in). The peer gets no traffic of the removed machine.
 - **Commits are not signed.** This is the choice of the repository owner.
 - **`npm audit` is not a CI gate.** The known advisories are in packages that
   the @atproto libraries pin.

@@ -8,19 +8,14 @@ use axum::{
     Json,
 };
 use coord_core::types::TenantId;
-use coord_federation::{
-    protocol::{
-        CommitMessage, HelloMessage, KeepaliveMessage, LinkAcceptMessage, LinkRejectMessage,
-        LinkRequestMessage, LinkRevokeMessage, RevokeMessage,
-    },
-    InboundError,
-};
+use coord_federation::InboundError;
 
 use crate::state::CoordinatorState;
 
 const CFP_RECIPIENT: &str = "CFP-Recipient";
 
-fn parse_body<T: serde::de::DeserializeOwned>(body: &[u8]) -> Result<T, impl IntoResponse> {
+/// The body as JSON. The handlers verify the signature over this value, then read it into the message struct.
+fn parse_body(body: &[u8]) -> Result<serde_json::Value, impl IntoResponse> {
     serde_json::from_slice(body).map_err(|e| {
         (
             StatusCode::BAD_REQUEST,
@@ -100,7 +95,7 @@ pub async fn handle_hello(
         Err(e) => return e.into_response(),
     };
 
-    let hello: HelloMessage = match parse_body(&body) {
+    let hello = match parse_body(&body) {
         Ok(m) => m,
         Err(e) => return e.into_response(),
     };
@@ -111,7 +106,7 @@ pub async fn handle_hello(
     };
     match state
         .federation_inbound
-        .handle_hello(tenant_id, &recipient_did, hello, callbacks)
+        .handle_hello(tenant_id, &recipient_did, &hello, callbacks)
         .await
     {
         Ok(challenge) => (StatusCode::OK, Json(challenge)).into_response(),
@@ -129,7 +124,7 @@ pub async fn handle_commit(
         Err(e) => return e.into_response(),
     };
 
-    let commit: CommitMessage = match parse_body(&body) {
+    let commit = match parse_body(&body) {
         Ok(m) => m,
         Err(e) => return e.into_response(),
     };
@@ -140,7 +135,7 @@ pub async fn handle_commit(
     };
     match state
         .federation_inbound
-        .handle_commit(tenant_id, &recipient_did, commit, callbacks)
+        .handle_commit(tenant_id, &recipient_did, &commit, callbacks)
         .await
     {
         Ok(established) => (StatusCode::OK, Json(established)).into_response(),
@@ -158,7 +153,7 @@ pub async fn handle_keepalive(
         Err(e) => return e.into_response(),
     };
 
-    let keepalive: KeepaliveMessage = match parse_body(&body) {
+    let keepalive = match parse_body(&body) {
         Ok(m) => m,
         Err(e) => return e.into_response(),
     };
@@ -169,7 +164,7 @@ pub async fn handle_keepalive(
     };
     match state
         .federation_inbound
-        .handle_keepalive(tenant_id, &recipient_did, keepalive, callbacks)
+        .handle_keepalive(tenant_id, &recipient_did, &keepalive, callbacks)
         .await
     {
         Ok(ack) => (StatusCode::OK, Json(ack)).into_response(),
@@ -187,7 +182,7 @@ pub async fn handle_revoke(
         Err(e) => return e.into_response(),
     };
 
-    let revoke: RevokeMessage = match parse_body(&body) {
+    let revoke = match parse_body(&body) {
         Ok(m) => m,
         Err(e) => return e.into_response(),
     };
@@ -198,7 +193,7 @@ pub async fn handle_revoke(
     };
     match state
         .federation_inbound
-        .handle_revoke(tenant_id, &recipient_did, revoke, callbacks)
+        .handle_revoke(tenant_id, &recipient_did, &revoke, callbacks)
         .await
     {
         Ok(()) => (
@@ -220,7 +215,7 @@ pub async fn handle_link_request(
         Err(e) => return e.into_response(),
     };
 
-    let msg: LinkRequestMessage = match parse_body(&body) {
+    let msg = match parse_body(&body) {
         Ok(m) => m,
         Err(e) => return e.into_response(),
     };
@@ -231,7 +226,7 @@ pub async fn handle_link_request(
     };
     match state
         .federation_inbound
-        .handle_link_request(tenant_id, &recipient_did, msg, callbacks)
+        .handle_link_request(tenant_id, &recipient_did, &msg, callbacks)
         .await
     {
         Ok(()) => (
@@ -253,7 +248,7 @@ pub async fn handle_link_accept(
         Err(e) => return e.into_response(),
     };
 
-    let msg: LinkAcceptMessage = match parse_body(&body) {
+    let msg = match parse_body(&body) {
         Ok(m) => m,
         Err(e) => return e.into_response(),
     };
@@ -264,7 +259,7 @@ pub async fn handle_link_accept(
     };
     match state
         .federation_inbound
-        .handle_link_accept(tenant_id, &recipient_did, msg, callbacks)
+        .handle_link_accept(tenant_id, &recipient_did, &msg, callbacks)
         .await
     {
         Ok(()) => (
@@ -286,7 +281,7 @@ pub async fn handle_link_reject(
         Err(e) => return e.into_response(),
     };
 
-    let msg: LinkRejectMessage = match parse_body(&body) {
+    let msg = match parse_body(&body) {
         Ok(m) => m,
         Err(e) => return e.into_response(),
     };
@@ -297,7 +292,7 @@ pub async fn handle_link_reject(
     };
     match state
         .federation_inbound
-        .handle_link_reject(tenant_id, &recipient_did, msg, callbacks)
+        .handle_link_reject(tenant_id, &recipient_did, &msg, callbacks)
         .await
     {
         Ok(()) => (
@@ -319,7 +314,7 @@ pub async fn handle_link_revoke(
         Err(e) => return e.into_response(),
     };
 
-    let msg: LinkRevokeMessage = match parse_body(&body) {
+    let msg = match parse_body(&body) {
         Ok(m) => m,
         Err(e) => return e.into_response(),
     };
@@ -330,7 +325,7 @@ pub async fn handle_link_revoke(
     };
     match state
         .federation_inbound
-        .handle_link_revoke(tenant_id, &recipient_did, msg, callbacks)
+        .handle_link_revoke(tenant_id, &recipient_did, &msg, callbacks)
         .await
     {
         Ok(()) => (

@@ -44,6 +44,8 @@ const configSchema = z.object({
   tenantPublicPort: z.coerce.number().int().min(1).max(65535).optional(),
   atprotoPrivateKey: z.string().optional(),
   /** 32-byte hex key (AES-256-GCM) encrypting collective DID private keys at rest. */
+  /** One start with this set stores old collective key forms again in the bound form. Off: old forms are refused. */
+  collectiveKeyUpgrade: z.boolean(),
   federationKeyEncryptionKey: z
     .string()
     .regex(/^[0-9a-fA-F]{64}$/, "must be 64 hex characters (32 bytes)")
@@ -103,6 +105,7 @@ export const config = configSchema.parse({
   federationEnabled: process.env.FEDERATION_ENABLED === "true",
   federationRelayNetwork: process.env.FEDERATION_RELAY_NETWORK || undefined,
   trustProxy: process.env.TRUST_PROXY || undefined,
+  collectiveKeyUpgrade: process.env.COLLECTIVE_KEY_UPGRADE === "1",
   federationKeyEncryptionKey: process.env.FEDERATION_KEY_ENCRYPTION_KEY || undefined,
   operatorDids: parseDidList(process.env.OPERATOR_DIDS),
 });

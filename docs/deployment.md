@@ -63,6 +63,7 @@ the [configuration reference](site/reference/configuration.md).
 | `OPERATOR_DIDS` | Yes (production) | -- | Comma-separated DIDs of the instance operators, for example `did:plc:abc123`. Only operators (and the "tailnet creators" they designate) get a tailnet; everyone else who signs in sees invitations or can request to join the default tailnet. Operators get the operator API (`/api/operator/*`). If it is empty the app logs a loud warning and nobody can create a tailnet |
 | `FEDERATION_ENABLED` | No | `false` | Turns on federation (links between tailnets). Keep it off. Federation is deferred (ADR-0033): its relay containers need the Docker socket (and `FEDERATION_RELAY_NETWORK`), cross-instance traffic is not implemented, and links carry no traffic |
 | `FEDERATION_KEY_ENCRYPTION_KEY` | Recommended | -- | 64 hex characters. Encrypts collective signing keys at rest |
+| `COLLECTIVE_KEY_UPGRADE` | One start | -- | `1` for one start after you set or first use `FEDERATION_KEY_ENCRYPTION_KEY` on data that exists. The service then stores each collective key again, encrypted and bound to its tailnet. Remove it after that start. Without it, the service refuses a key in an old form, and the log tells you |
 
 #### Coordinator-side env vars (Rust binary)
 

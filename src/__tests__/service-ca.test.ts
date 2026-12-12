@@ -87,6 +87,24 @@ describe.skipIf(!hasOpenssl)("scripts/service-ca", () => {
     expect(run("issue", "x", "--dir", other).stdout).toContain("x.apps.home.arpa");
   });
 
+  it("client makes a client certificate that is not a server certificate", () => {
+    const out = run("client", "phone", "--dir", dir);
+    expect(out.status).toBe(0);
+    const crt = join(dir, "client-phone.crt");
+    expect(openssl("verify", "-purpose", "sslclient", "-CAfile", join(dir, "ca.crt"), crt).status).toBe(0);
+    expect(openssl("verify", "-purpose", "sslserver", "-CAfile", join(dir, "ca.crt"), crt).status).not.toBe(0);
+    for (const file of ["client-phone.key", "client-phone.p12", "client-phone.p12.pass"]) {
+      expect(statSync(join(dir, file)).mode & 0o777).toBe(0o600);
+    }
+    expect(run("client", "Bad_Name", "--dir", dir).status).not.toBe(0);
+    expect(run("client", "x\nextendedKeyUsage = serverAuth", "--dir", dir).status).not.toBe(0);
+  });
+
+  it("the CA permits no IP address names", () => {
+    const text = openssl("x509", "-in", join(dir, "ca.crt"), "-noout", "-text").stdout;
+    expect(text).toMatch(/Excluded:[\s\S]*IP:0\.0\.0\.0\/0\.0\.0\.0/);
+  });
+
   it("a certificate from this CA for a name outside the domain fails verification", () => {
     const f = (n: string) => join(tmp, n);
     execFileSync("openssl", ["genpkey", "-algorithm", "EC", "-pkeyopt", "ec_paramgen_curve:P-256", "-out", f("bad.key")], { stdio: "ignore" });

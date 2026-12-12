@@ -92,14 +92,24 @@ async fn verify_signed<T: crate::protocol::CfpSigned>(
     audience_did: &str,
     callbacks: &dyn HandshakeCallbacks,
 ) -> bool {
-    if signature.is_empty() {
-        return false;
-    }
     let Ok(payload) = message_signing_payload(message, audience_did) else {
         return false;
     };
+    verify_payload(did, &payload, signature, callbacks).await
+}
+
+/// Verifies a detached signature by `did` over a signing payload. An empty signature never verifies.
+async fn verify_payload(
+    did: &str,
+    payload: &str,
+    signature: &str,
+    callbacks: &dyn HandshakeCallbacks,
+) -> bool {
+    if signature.is_empty() {
+        return false;
+    }
     callbacks
-        .verify_signature(did, &payload, signature)
+        .verify_signature(did, payload, signature)
         .await
         .unwrap_or(false)
 }
@@ -167,15 +177,32 @@ pub async fn initiate_hello(
 }
 
 /// Handles a HELLO: verifies it, checks policy, intersects CIDRs and capabilities, and issues a challenge.
-/// Moves to ChallengeSent.
+/// Moves to ChallengeSent. The signature must cover the struct's own serialisation.
+/// For a HELLO from the wire use [`handle_received_hello`].
 pub async fn handle_hello(
-    mut state: HandshakeState,
+    state: HandshakeState,
     hello: &HelloMessage,
     local_cidrs: &[String],
     local_capabilities: &[Capability],
     callbacks: &dyn HandshakeCallbacks,
 ) -> Result<(HandshakeState, ChallengeMessage), (HandshakeState, String)> {
-    if !verify_signed(&hello.collective_did, hello, &hello.signature, &state.local_did, callbacks).await {
+    let Ok(signed) = message_signing_payload(hello, &state.local_did) else {
+        return Err(fail(state, "Invalid HELLO signature"));
+    };
+    handle_received_hello(state, hello, &signed, local_cidrs, local_capabilities, callbacks).await
+}
+
+/// [`handle_hello`] for a HELLO from the wire.
+/// `signed` is [`crate::auth::signed_payload`] of the JSON that `hello` was parsed from, for audience `state.local_did`.
+pub async fn handle_received_hello(
+    mut state: HandshakeState,
+    hello: &HelloMessage,
+    signed: &str,
+    local_cidrs: &[String],
+    local_capabilities: &[Capability],
+    callbacks: &dyn HandshakeCallbacks,
+) -> Result<(HandshakeState, ChallengeMessage), (HandshakeState, String)> {
+    if !verify_payload(&hello.collective_did, signed, &hello.signature, callbacks).await {
         return Err(fail(state, "Invalid HELLO signature"));
     }
 
@@ -331,9 +358,25 @@ pub async fn handle_challenge(
 }
 
 /// Handles a COMMIT in ChallengeSent: checks expiry, nonce, and signatures, then builds ESTABLISHED.
+/// The signature must cover the struct's own serialisation.
+/// For a COMMIT from the wire use [`handle_received_commit`].
 pub async fn handle_commit(
+    state: HandshakeState,
+    commit: &CommitMessage,
+    callbacks: &dyn HandshakeCallbacks,
+) -> Result<(HandshakeState, EstablishedMessage), (HandshakeState, String)> {
+    let Ok(signed) = message_signing_payload(commit, &state.local_did) else {
+        return Err(fail(state, "Invalid COMMIT signature"));
+    };
+    handle_received_commit(state, commit, &signed, callbacks).await
+}
+
+/// [`handle_commit`] for a COMMIT from the wire.
+/// `signed` is [`crate::auth::signed_payload`] of the JSON that `commit` was parsed from, for audience `state.local_did`.
+pub async fn handle_received_commit(
     mut state: HandshakeState,
     commit: &CommitMessage,
+    signed: &str,
     callbacks: &dyn HandshakeCallbacks,
 ) -> Result<(HandshakeState, EstablishedMessage), (HandshakeState, String)> {
     if state.phase != HandshakePhase::ChallengeSent {
@@ -367,7 +410,7 @@ pub async fn handle_commit(
     }
 
     // The peer must sign the COMMIT itself: routes, timestamp, and challenge response.
-    if !verify_signed(&remote_did, commit, &commit.signature, &state.local_did, callbacks).await {
+    if !verify_payload(&remote_did, signed, &commit.signature, callbacks).await {
         return Err(fail(state, "Invalid COMMIT signature"));
     }
 

@@ -28,7 +28,7 @@ Device mode protects the content of your traffic. It does not hide everything, a
 - **See metadata.** The coordinator sees which devices talk, when, and how many bytes. It knows the names of your services.
 - **Deny service.** It can drop packets or remove the name.
 - **Misdirect.** It can point the name at another address or put itself in the network path. It then sees ciphertext only. It cannot show a certificate that your browser accepts, so you see a certificate error. Do not continue past such an error.
-- **Reach the port.** It can add a device to the tailnet and open a connection to the port of your service. Your application must do its own sign-in.
+- **Reach the port.** It can add a device to the tailnet and open a connection to the port of your service. To stop this, require a client certificate (see [Require a client certificate](#require-a-client-certificate)). Without one, your application must do its own sign-in.
 
 ## What you give up
 
@@ -116,6 +116,51 @@ https://pilot.svc.internal:7443 {
 
 - The application and Caddy must use different ports.
 - Each program on that machine can also reach both ports on `localhost`.
+
+### Require a client certificate
+
+With this setting, the service refuses each device that does not show a certificate from your CA. A device that the coordinator adds to the tailnet has no such certificate, so it cannot open the service. Use it for a service that can run commands or show private data.
+
+1. For each device that opens the service, create a client certificate. Run this on the device that has the CA:
+
+   ```bash
+   scripts/service-ca client phone
+   ```
+
+   The command writes `client-phone.key`, `client-phone.crt` and `client-phone.p12`. The `.p12` file contains the key and the certificate. Its password is in `client-phone.p12.pass`.
+
+2. Tell Caddy to require the certificate:
+
+   ```
+   https://pilot.svc.internal:7443 {
+   	bind 100.64.0.5
+   	tls /home/me/.config/tailnet-service-ca/pilot.svc.internal.crt /home/me/.config/tailnet-service-ca/pilot.svc.internal.key {
+   		client_auth {
+   			mode require_and_verify
+   			trust_pool file /home/me/.config/tailnet-service-ca/ca.crt
+   		}
+   	}
+   	reverse_proxy 127.0.0.1:3000
+   }
+   ```
+
+   `trust_pool` needs Caddy 2.8 or later.
+
+3. Move the `.p12` file to the client device on a path that you trust (a cable, or a tailnet connection between your own devices). Import it:
+
+   - **macOS:** open the file. Keychain Access asks for the password.
+   - **iOS and iPadOS:** open the file, then install the profile in **Settings**.
+   - **Android:** **Settings → Security → Encryption & credentials → Install a certificate → VPN & app user certificate**.
+   - **Windows:** open the file and follow the import wizard (**Current User**).
+   - **Linux (Chrome, Firefox):** import it in the certificate settings of the browser, on the tab for your certificates.
+
+4. Delete the `.p12` file, the password file and the client key from the device that has the CA.
+
+The browser asks one time which certificate to use for the address.
+
+- A client certificate is valid for 397 days at most. Make a new one before it expires.
+- There is no revocation list. If a device is lost, make a new CA and new certificates.
+- A program that is not a browser (for example an installed web app on some phones) cannot always use a client certificate. Test the service on each device.
 
 ## Step 4: Add the service
 

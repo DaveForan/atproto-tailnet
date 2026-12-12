@@ -1216,6 +1216,27 @@ impl PgStore {
         id.map(NodeId::new)
     }
 
+    /// The machine key that last held a node key no node holds now. Triggers on `coord_nodes` write the rows.
+    pub async fn retired_node_key_holder(&self, node_key: &[u8]) -> Option<Vec<u8>> {
+        sqlx::query_scalar(
+            "SELECT machine_key FROM coord_retired_node_keys WHERE node_key = $1"
+        )
+            .bind(node_key)
+            .fetch_optional(&self.pool)
+            .await
+            .ok()?
+    }
+
+    pub async fn prune_retired_node_keys(&self, max_age: Duration) -> Result<u64, CoordError> {
+        let cutoff = (clock::now() - max_age).unix_timestamp();
+        let result = sqlx::query("DELETE FROM coord_retired_node_keys WHERE retired_at <= $1")
+            .bind(cutoff)
+            .execute(&self.pool)
+            .await
+            .map_err(db)?;
+        Ok(result.rows_affected())
+    }
+
     pub async fn get_peers(&self, tenant_id: TenantId, exclude_node: NodeId) -> Vec<PeerInfo> {
         let rows = sqlx::query_as::<_, PeerRow>(
             "SELECT id, node_key, machine_key, disco_key, endpoints, ipv4, hostname, online, last_seen, advertised_routes, approved_routes, owner \

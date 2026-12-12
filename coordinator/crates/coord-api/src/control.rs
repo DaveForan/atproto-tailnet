@@ -31,7 +31,15 @@ pub async fn handle_register(
         && held.info.machine_key.as_slice() != machine_key.as_slice()
     {
         warn!(node_id = holder.as_i64(), "register refused: the node key belongs to another machine");
-        return Ok((serde_json::to_string(&error_response("this node key belongs to another machine"))?, None));
+        return Ok((serde_json::to_string(&error_response(NODE_KEY_TAKEN_MSG))?, None));
+    }
+    // Security: a key stays with its last machine after that node is removed or gets another key.
+    // If not, a peer registers the freed key and locks the first machine out.
+    if let Some(last_holder) = state.store.retired_node_key_holder(&node_key_bytes).await
+        && last_holder.as_slice() != machine_key.as_slice()
+    {
+        warn!("register refused: the node key was the key of another machine");
+        return Ok((serde_json::to_string(&error_response(NODE_KEY_TAKEN_MSG))?, None));
     }
 
     // A known machine re-registering with its current (or rotated-from) node key
@@ -308,6 +316,8 @@ pub(crate) const SIGN_INS_FROM_ADDRESS_MSG: &str =
     "too many device sign-ins are waiting from your network; finish one or wait 10 minutes, then try again";
 
 pub(crate) const SIGN_INS_FULL_MSG: &str = "too many device sign-ins are waiting on this server; try again in a few minutes";
+
+const NODE_KEY_TAKEN_MSG: &str = "this node key belongs to another machine";
 
 pub(crate) const TENANT_SUSPENDED_MSG: &str = "this tailnet is suspended by the instance operator";
 

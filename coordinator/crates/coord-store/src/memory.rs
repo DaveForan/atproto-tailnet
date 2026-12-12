@@ -48,6 +48,13 @@ struct PreAuthKey {
     revoked_at: Option<OffsetDateTime>,
 }
 
+/// The last holder of a node key that no node holds now.
+struct RetiredNodeKey {
+    machine_key: Vec<u8>,
+    /// Unix seconds.
+    retired_at: i64,
+}
+
 pub struct MemoryStore {
     tenants: Mutex<HashMap<TenantId, Tenant>>,
     access: Mutex<HashMap<TenantId, coord_core::TenantAccess>>,
@@ -63,6 +70,8 @@ pub struct MemoryStore {
     gateway_offers: Mutex<HashMap<TenantId, coord_core::GatewayOffer>>,
     nodes: Mutex<HashMap<NodeId, StoredNode>>,
     machine_key_index: Mutex<HashMap<[u8; 32], NodeId>>,
+    /// Keyed by node key.
+    retired_node_keys: Mutex<HashMap<Vec<u8>, RetiredNodeKey>>,
     preauth_keys: Mutex<HashMap<String, PreAuthKey>>,
     next_node_id: Mutex<i64>,
     peer_tx: broadcast::Sender<PeerEvent>,
@@ -97,6 +106,7 @@ impl MemoryStore {
             gateway_offers: Mutex::new(HashMap::new()),
             nodes: Mutex::new(HashMap::new()),
             machine_key_index: Mutex::new(HashMap::new()),
+            retired_node_keys: Mutex::new(HashMap::new()),
             preauth_keys: Mutex::new(HashMap::new()),
             next_node_id: Mutex::new(1),
             peer_tx,
@@ -334,6 +344,29 @@ impl MemoryStore {
         tenants.values().cloned().collect()
     }
 
+    /// Records that `node_key` stopped being the current key of a node of `machine_key`.
+    /// Every path that removes a node or changes its node key must call it.
+    /// Lock ordering: take it after `nodes`.
+    fn retire_node_key(&self, node_key: &[u8], machine_key: &[u8]) {
+        self.retired_node_keys
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(node_key.to_vec(), RetiredNodeKey { machine_key: machine_key.to_vec(), retired_at: crate::now_secs() });
+    }
+
+    pub fn retired_node_key_holder(&self, node_key: &[u8]) -> Option<Vec<u8>> {
+        let retired = self.retired_node_keys.lock().unwrap_or_else(|e| e.into_inner());
+        retired.get(node_key).map(|r| r.machine_key.clone())
+    }
+
+    pub fn prune_retired_node_keys(&self, max_age: Duration) -> Result<u64, CoordError> {
+        let cutoff = (clock::now() - max_age).unix_timestamp();
+        let mut retired = self.retired_node_keys.lock().unwrap_or_else(|e| e.into_inner());
+        let before = retired.len();
+        retired.retain(|_, r| r.retired_at > cutoff);
+        Ok(u64::try_from(before - retired.len()).unwrap_or(u64::MAX))
+    }
+
     pub fn delete_tenant(&self, tenant_id: TenantId) -> Result<(), CoordError> {
         // Hold the tenants lock throughout, so no node is orphaned (TOCTOU).
         // Lock ordering: tenants → machine_key_index → nodes → preauth_keys
@@ -369,7 +402,9 @@ impl MemoryStore {
             .collect();
 
         for (nid, mkey) in &removed_node_ids {
-            nodes.remove(nid);
+            if let Some(node) = nodes.remove(nid) {
+                self.retire_node_key(&node.info.node_key, &node.info.machine_key);
+            }
             if *mkey != [0u8; 32] {
                 machine_index.remove(mkey);
             }
@@ -606,6 +641,9 @@ impl MemoryStore {
                     tenant_names(&nodes, tenant_id, existing_id),
                 );
                 let Some(node) = nodes.get_mut(&existing_id) else { unreachable!("checked above") };
+                if node.info.node_key != info.node_key {
+                    self.retire_node_key(&node.info.node_key, &node.info.machine_key);
+                }
                 node.info = info;
                 node.online = true;
                 node.last_seen = clock::now();
@@ -698,6 +736,9 @@ impl MemoryStore {
             drop(machine_index);
             let mut nodes = self.nodes.lock().unwrap_or_else(|e| e.into_inner());
             if let Some(node) = nodes.get_mut(&node_id) {
+                if node.info.node_key.as_slice() != new_node_key.as_slice() {
+                    self.retire_node_key(&node.info.node_key, &node.info.machine_key);
+                }
                 node.info.node_key = new_node_key.to_vec();
                 let tid = node.tenant_id;
                 drop(nodes);
@@ -847,6 +888,7 @@ impl MemoryStore {
             .ok_or(CoordError::Protocol("node not found".into()))?;
         let tid = node.tenant_id;
 
+        self.retire_node_key(&node.info.node_key, &node.info.machine_key);
         let mkey: Vec<u8> = node.info.machine_key.clone();
         if mkey.len() == 32 {
             let mut key = [0u8; 32];
@@ -1010,6 +1052,7 @@ impl MemoryStore {
         let mut removed = Vec::with_capacity(ids.len());
         for id in ids {
             if let Some(node) = nodes.remove(&id) {
+                self.retire_node_key(&node.info.node_key, &node.info.machine_key);
                 if let Ok(key) = <[u8; 32]>::try_from(node.info.machine_key.as_slice()) {
                     machine_index.remove(&key);
                 }
