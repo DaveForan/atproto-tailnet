@@ -124,7 +124,7 @@ pub async fn handle_commit(
     headers: HeaderMap,
     body: Bytes,
 ) -> impl IntoResponse {
-    let (tenant_id, _recipient_did) = match resolve_recipient(&state, &headers).await {
+    let (tenant_id, recipient_did) = match resolve_recipient(&state, &headers).await {
         Ok(r) => r,
         Err(e) => return e.into_response(),
     };
@@ -140,7 +140,7 @@ pub async fn handle_commit(
     };
     match state
         .federation_inbound
-        .handle_commit(tenant_id, commit, callbacks)
+        .handle_commit(tenant_id, &recipient_did, commit, callbacks)
         .await
     {
         Ok(established) => (StatusCode::OK, Json(established)).into_response(),
@@ -153,7 +153,7 @@ pub async fn handle_keepalive(
     headers: HeaderMap,
     body: Bytes,
 ) -> impl IntoResponse {
-    let (tenant_id, _recipient_did) = match resolve_recipient(&state, &headers).await {
+    let (tenant_id, recipient_did) = match resolve_recipient(&state, &headers).await {
         Ok(r) => r,
         Err(e) => return e.into_response(),
     };
@@ -169,7 +169,7 @@ pub async fn handle_keepalive(
     };
     match state
         .federation_inbound
-        .handle_keepalive(tenant_id, keepalive, callbacks)
+        .handle_keepalive(tenant_id, &recipient_did, keepalive, callbacks)
         .await
     {
         Ok(ack) => (StatusCode::OK, Json(ack)).into_response(),
@@ -182,7 +182,7 @@ pub async fn handle_revoke(
     headers: HeaderMap,
     body: Bytes,
 ) -> impl IntoResponse {
-    let (tenant_id, _recipient_did) = match resolve_recipient(&state, &headers).await {
+    let (tenant_id, recipient_did) = match resolve_recipient(&state, &headers).await {
         Ok(r) => r,
         Err(e) => return e.into_response(),
     };
@@ -198,7 +198,7 @@ pub async fn handle_revoke(
     };
     match state
         .federation_inbound
-        .handle_revoke(tenant_id, revoke, callbacks)
+        .handle_revoke(tenant_id, &recipient_did, revoke, callbacks)
         .await
     {
         Ok(()) => (
@@ -215,7 +215,7 @@ pub async fn handle_link_request(
     headers: HeaderMap,
     body: Bytes,
 ) -> impl IntoResponse {
-    let (tenant_id, _recipient_did) = match resolve_recipient(&state, &headers).await {
+    let (tenant_id, recipient_did) = match resolve_recipient(&state, &headers).await {
         Ok(r) => r,
         Err(e) => return e.into_response(),
     };
@@ -231,7 +231,7 @@ pub async fn handle_link_request(
     };
     match state
         .federation_inbound
-        .handle_link_request(tenant_id, msg, callbacks)
+        .handle_link_request(tenant_id, &recipient_did, msg, callbacks)
         .await
     {
         Ok(()) => (
@@ -248,7 +248,7 @@ pub async fn handle_link_accept(
     headers: HeaderMap,
     body: Bytes,
 ) -> impl IntoResponse {
-    let (tenant_id, _recipient_did) = match resolve_recipient(&state, &headers).await {
+    let (tenant_id, recipient_did) = match resolve_recipient(&state, &headers).await {
         Ok(r) => r,
         Err(e) => return e.into_response(),
     };
@@ -264,7 +264,7 @@ pub async fn handle_link_accept(
     };
     match state
         .federation_inbound
-        .handle_link_accept(tenant_id, msg, callbacks)
+        .handle_link_accept(tenant_id, &recipient_did, msg, callbacks)
         .await
     {
         Ok(()) => (
@@ -281,7 +281,7 @@ pub async fn handle_link_reject(
     headers: HeaderMap,
     body: Bytes,
 ) -> impl IntoResponse {
-    let (tenant_id, _recipient_did) = match resolve_recipient(&state, &headers).await {
+    let (tenant_id, recipient_did) = match resolve_recipient(&state, &headers).await {
         Ok(r) => r,
         Err(e) => return e.into_response(),
     };
@@ -297,7 +297,7 @@ pub async fn handle_link_reject(
     };
     match state
         .federation_inbound
-        .handle_link_reject(tenant_id, msg, callbacks)
+        .handle_link_reject(tenant_id, &recipient_did, msg, callbacks)
         .await
     {
         Ok(()) => (
@@ -314,7 +314,7 @@ pub async fn handle_link_revoke(
     headers: HeaderMap,
     body: Bytes,
 ) -> impl IntoResponse {
-    let (tenant_id, _recipient_did) = match resolve_recipient(&state, &headers).await {
+    let (tenant_id, recipient_did) = match resolve_recipient(&state, &headers).await {
         Ok(r) => r,
         Err(e) => return e.into_response(),
     };
@@ -330,7 +330,7 @@ pub async fn handle_link_revoke(
     };
     match state
         .federation_inbound
-        .handle_link_revoke(tenant_id, msg, callbacks)
+        .handle_link_revoke(tenant_id, &recipient_did, msg, callbacks)
         .await
     {
         Ok(()) => (

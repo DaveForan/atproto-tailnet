@@ -1,8 +1,11 @@
 //! Peer discovery for cross-instance federation (ADR-0019 section 3).
 //! Fetches and validates a remote collective's federation descriptor.
 
-use std::net::IpAddr;
+use std::net::{IpAddr, SocketAddr};
+use std::sync::Arc;
 use std::time::Duration;
+
+use reqwest::dns::{Addrs, Name, Resolve, Resolving};
 
 use tracing::warn;
 
@@ -14,6 +17,35 @@ use crate::protocol::{Capability, FederationDescriptor};
 /// HTTP request timeout for discovery fetches.
 pub const DISCOVERY_TIMEOUT: Duration = Duration::from_secs(10);
 
+
+/// Gives the connection only public addresses.
+/// A check before the request is not sufficient: the name can resolve to a different address for the connection.
+struct PublicOnlyResolver;
+
+impl Resolve for PublicOnlyResolver {
+    fn resolve(&self, name: Name) -> Resolving {
+        Box::pin(async move {
+            let addrs: Vec<SocketAddr> = tokio::net::lookup_host((name.as_str(), 0)).await?.collect();
+            if addrs.is_empty() || addrs.iter().any(|a| is_private_ip(&a.ip())) {
+                return Err(format!("{} does not resolve to public addresses only", name.as_str()).into());
+            }
+            Ok(Box::new(addrs.into_iter()) as Addrs)
+        })
+    }
+}
+
+/// The HTTP client for all requests to other brokers. Use no other client for peer URLs.
+/// It follows no redirect, uses no proxy, and connects only to public addresses.
+/// A URL with an IP literal skips the resolver: check it with [`is_allowed_broker_url`] first.
+pub fn peer_http_client() -> Result<reqwest::Client, CoordError> {
+    reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .no_proxy()
+        .dns_resolver(Arc::new(PublicOnlyResolver))
+        .connect_timeout(DISCOVERY_TIMEOUT)
+        .build()
+        .map_err(|e| CoordError::Protocol(format!("peer HTTP client: {e}")))
+}
 
 #[derive(Debug, Clone)]
 pub struct DiscoveredPeer {
@@ -223,6 +255,41 @@ fn is_private_ip(ip: &IpAddr) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn the_peer_client_does_not_connect_to_a_name_with_a_private_address() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let accepted = tokio::spawn(async move { listener.accept().await.is_ok() });
+
+        let err = peer_http_client()
+            .unwrap()
+            .get(format!("http://localhost:{port}/"))
+            .timeout(Duration::from_secs(5))
+            .send()
+            .await
+            .unwrap_err();
+        assert!(err.is_connect(), "{err:?}");
+        assert!(!accepted.is_finished());
+    }
+
+    #[tokio::test]
+    async fn the_peer_client_does_not_follow_a_redirect() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            let (mut sock, _) = listener.accept().await.unwrap();
+            let _ = sock.read(&mut [0u8; 1024]).await;
+            let _ = sock
+                .write_all(b"HTTP/1.1 302 Found\r\nLocation: http://127.0.0.1:1/\r\nContent-Length: 0\r\n\r\n")
+                .await;
+        });
+
+        // An IP literal skips the resolver, so this request reaches the test server.
+        let res = peer_http_client().unwrap().get(format!("http://127.0.0.1:{port}/")).send().await.unwrap();
+        assert_eq!(res.status(), 302);
+    }
 
     #[tokio::test]
     async fn is_allowed_broker_url_rejects_private_ips() {

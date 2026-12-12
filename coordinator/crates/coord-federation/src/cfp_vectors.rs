@@ -13,6 +13,8 @@ use crate::signing::{
     JWS_PROTECTED_HEADER, sign_detached, verify_detached, verifying_key_from_jwk_x,
 };
 
+const OTHER_AUDIENCE: &str = "did:web:gamma.example:collective:gamma";
+
 const FIXTURE: &str = include_str!("../tests/fixtures/cfp_vectors.json");
 
 fn fixture() -> Value {
@@ -24,24 +26,24 @@ fn signing_key(v: &Value) -> SigningKey {
     SigningKey::from_bytes(&seed.try_into().unwrap())
 }
 
-fn struct_payload<T: CfpSigned>(m: &T) -> String {
-    message_signing_payload(m).unwrap()
+fn struct_payload<T: CfpSigned>(m: &T, audience: &str) -> String {
+    message_signing_payload(m, audience).unwrap()
 }
 
 /// Signing payload rebuilt from the typed struct, as the Rust handshake signs it.
-fn typed_payload(message: &Value) -> String {
+fn typed_payload(message: &Value, audience: &str) -> String {
     match serde_json::from_value::<CfpMessage>(message.clone()).expect("message parses as CfpMessage") {
-        CfpMessage::Hello(m) => struct_payload(&m),
-        CfpMessage::Challenge(m) => struct_payload(&m),
-        CfpMessage::Commit(m) => struct_payload(&m),
-        CfpMessage::Established(m) => struct_payload(&m),
-        CfpMessage::Keepalive(m) => struct_payload(&m),
-        CfpMessage::RouteUpdate(m) => struct_payload(&m),
-        CfpMessage::Revoke(m) => struct_payload(&m),
-        CfpMessage::LinkRequest(m) => struct_payload(&m),
-        CfpMessage::LinkAccept(m) => struct_payload(&m),
-        CfpMessage::LinkReject(m) => struct_payload(&m),
-        CfpMessage::LinkRevoke(m) => struct_payload(&m),
+        CfpMessage::Hello(m) => struct_payload(&m, audience),
+        CfpMessage::Challenge(m) => struct_payload(&m, audience),
+        CfpMessage::Commit(m) => struct_payload(&m, audience),
+        CfpMessage::Established(m) => struct_payload(&m, audience),
+        CfpMessage::Keepalive(m) => struct_payload(&m, audience),
+        CfpMessage::RouteUpdate(m) => struct_payload(&m, audience),
+        CfpMessage::Revoke(m) => struct_payload(&m, audience),
+        CfpMessage::LinkRequest(m) => struct_payload(&m, audience),
+        CfpMessage::LinkAccept(m) => struct_payload(&m, audience),
+        CfpMessage::LinkReject(m) => struct_payload(&m, audience),
+        CfpMessage::LinkRevoke(m) => struct_payload(&m, audience),
     }
 }
 
@@ -82,9 +84,10 @@ fn message_vectors_sign_and_verify() {
         let expected_payload = m["signingPayload"].as_str().unwrap();
         let expected_sig = m["signature"].as_str().unwrap();
         let message = &m["message"];
+        let audience = m["audience"].as_str().unwrap();
 
-        assert_eq!(signed_payload(message).unwrap(), expected_payload, "{name}: value payload");
-        assert_eq!(typed_payload(message), expected_payload, "{name}: struct payload");
+        assert_eq!(signed_payload(message, audience).unwrap(), expected_payload, "{name}: value payload");
+        assert_eq!(typed_payload(message, audience), expected_payload, "{name}: struct payload");
         assert_eq!(sign_detached(&key, expected_payload), expected_sig, "{name}: signature");
         assert!(verify_detached(&vk, expected_payload, expected_sig), "{name}: verify");
         assert_eq!(message["signature"].as_str().unwrap(), expected_sig);
@@ -92,8 +95,12 @@ fn message_vectors_sign_and_verify() {
         let mut tampered = message.clone();
         tampered["timestamp"] = Value::String("2026-11-19T12:00:01.000Z".into());
         assert!(
-            !verify_detached(&vk, &signed_payload(&tampered).unwrap(), expected_sig),
+            !verify_detached(&vk, &signed_payload(&tampered, audience).unwrap(), expected_sig),
             "{name}: tampered message must not verify"
+        );
+        assert!(
+            !verify_detached(&vk, &signed_payload(message, OTHER_AUDIENCE).unwrap(), expected_sig),
+            "{name}: another audience must not verify"
         );
     }
 }

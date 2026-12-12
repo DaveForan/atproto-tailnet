@@ -251,11 +251,12 @@ impl<S: FederationStore + ?Sized> InboundHandler<S> {
         &self.store
     }
 
-    /// Verifies `msg`'s signature by `did` over `message_signing_payload`, the exact bytes the sender signed.
+    /// Verifies `msg`'s signature by `did` over `message_signing_payload` for `recipient_did`.
     /// Signatures are always required.
     async fn verify_msg_signature<T: CfpSigned>(
         &self,
         did: &str,
+        recipient_did: &str,
         msg: &T,
         signature: Option<&str>,
         callbacks: &dyn HandshakeCallbacks,
@@ -265,7 +266,7 @@ impl<S: FederationStore + ?Sized> InboundHandler<S> {
             _ => return Err(InboundError::Forbidden("Missing message signature".into())),
         };
         // Never treat a serialization failure as "no signature to check".
-        let payload = message_signing_payload(msg)
+        let payload = message_signing_payload(msg, recipient_did)
             .map_err(|_| InboundError::Forbidden("Signature verification failed".into()))?;
 
         match callbacks.verify_signature(did, &payload, signature).await {
@@ -305,7 +306,7 @@ impl<S: FederationStore + ?Sized> InboundHandler<S> {
         validate_cidrs(&hello.offered_cidrs)?;
         Self::check_fresh(&hello.timestamp)?;
 
-        self.verify_msg_signature(&hello.collective_did, &hello, Some(&hello.signature), callbacks)
+        self.verify_msg_signature(&hello.collective_did, recipient_did, &hello, Some(&hello.signature), callbacks)
             .await?;
         self.check_rate_limit(&hello.collective_did).await?;
         self.check_replay(&hello.collective_did, "HELLO", &hello.signature).await?;
@@ -376,6 +377,7 @@ impl<S: FederationStore + ?Sized> InboundHandler<S> {
     pub async fn handle_commit(
         &self,
         recipient_tenant_id: TenantId,
+        recipient_did: &str,
         commit: CommitMessage,
         callbacks: &dyn HandshakeCallbacks,
     ) -> Result<EstablishedMessage, InboundError> {
@@ -390,6 +392,7 @@ impl<S: FederationStore + ?Sized> InboundHandler<S> {
             match handshakes.get(&commit.challenge_nonce) {
                 Some(p)
                     if p.local_tenant_id == recipient_tenant_id
+                        && p.state.local_did == recipient_did
                         && p.state.remote_did.as_deref() == Some(commit.collective_did.as_str()) =>
                 {
                     handshakes.remove(&commit.challenge_nonce)
@@ -464,6 +467,7 @@ impl<S: FederationStore + ?Sized> InboundHandler<S> {
     pub async fn handle_keepalive(
         &self,
         recipient_tenant_id: TenantId,
+        recipient_did: &str,
         keepalive: KeepaliveMessage,
         callbacks: &dyn HandshakeCallbacks,
     ) -> Result<KeepaliveMessage, InboundError> {
@@ -485,6 +489,7 @@ impl<S: FederationStore + ?Sized> InboundHandler<S> {
         // The session's peer must sign it.
         self.verify_msg_signature(
             &session.peer_did,
+            recipient_did,
             &keepalive,
             keepalive.signature.as_deref(),
             callbacks,
@@ -526,6 +531,7 @@ impl<S: FederationStore + ?Sized> InboundHandler<S> {
     pub async fn handle_revoke(
         &self,
         recipient_tenant_id: TenantId,
+        recipient_did: &str,
         revoke: RevokeMessage,
         callbacks: &dyn HandshakeCallbacks,
     ) -> Result<(), InboundError> {
@@ -544,7 +550,7 @@ impl<S: FederationStore + ?Sized> InboundHandler<S> {
                 ))
             })?;
 
-        self.verify_msg_signature(&session.peer_did, &revoke, Some(&revoke.signature), callbacks)
+        self.verify_msg_signature(&session.peer_did, recipient_did, &revoke, Some(&revoke.signature), callbacks)
             .await?;
         self.check_rate_limit(&session.peer_did).await?;
         self.check_replay(&session.peer_did, "REVOKE", &revoke.signature).await?;
@@ -569,6 +575,7 @@ impl<S: FederationStore + ?Sized> InboundHandler<S> {
     pub async fn handle_link_request(
         &self,
         recipient_tenant_id: TenantId,
+        recipient_did: &str,
         msg: LinkRequestMessage,
         callbacks: &dyn HandshakeCallbacks,
     ) -> Result<(), InboundError> {
@@ -583,7 +590,7 @@ impl<S: FederationStore + ?Sized> InboundHandler<S> {
         }
         Self::check_fresh(&msg.timestamp)?;
 
-        self.verify_msg_signature(&msg.collective_did, &msg, Some(&msg.signature), callbacks)
+        self.verify_msg_signature(&msg.collective_did, recipient_did, &msg, Some(&msg.signature), callbacks)
             .await?;
         self.check_rate_limit(&msg.collective_did).await?;
         self.check_replay(&msg.collective_did, "LINK_REQUEST", &msg.message_id).await?;
@@ -653,6 +660,7 @@ impl<S: FederationStore + ?Sized> InboundHandler<S> {
     pub async fn handle_link_accept(
         &self,
         recipient_tenant_id: TenantId,
+        recipient_did: &str,
         msg: LinkAcceptMessage,
         callbacks: &dyn HandshakeCallbacks,
     ) -> Result<(), InboundError> {
@@ -667,7 +675,7 @@ impl<S: FederationStore + ?Sized> InboundHandler<S> {
         }
         Self::check_fresh(&msg.timestamp)?;
 
-        self.verify_msg_signature(&msg.collective_did, &msg, Some(&msg.signature), callbacks)
+        self.verify_msg_signature(&msg.collective_did, recipient_did, &msg, Some(&msg.signature), callbacks)
             .await?;
         self.check_rate_limit(&msg.collective_did).await?;
         self.check_replay(&msg.collective_did, "LINK_ACCEPT", &msg.message_id).await?;
@@ -720,6 +728,7 @@ impl<S: FederationStore + ?Sized> InboundHandler<S> {
     pub async fn handle_link_reject(
         &self,
         recipient_tenant_id: TenantId,
+        recipient_did: &str,
         msg: LinkRejectMessage,
         callbacks: &dyn HandshakeCallbacks,
     ) -> Result<(), InboundError> {
@@ -727,7 +736,7 @@ impl<S: FederationStore + ?Sized> InboundHandler<S> {
         validate_did(&msg.collective_did)?;
         Self::check_fresh(&msg.timestamp)?;
 
-        self.verify_msg_signature(&msg.collective_did, &msg, Some(&msg.signature), callbacks)
+        self.verify_msg_signature(&msg.collective_did, recipient_did, &msg, Some(&msg.signature), callbacks)
             .await?;
         self.check_rate_limit(&msg.collective_did).await?;
         self.check_replay(&msg.collective_did, "LINK_REJECT", &msg.message_id).await?;
@@ -764,6 +773,7 @@ impl<S: FederationStore + ?Sized> InboundHandler<S> {
     pub async fn handle_link_revoke(
         &self,
         recipient_tenant_id: TenantId,
+        recipient_did: &str,
         msg: LinkRevokeMessage,
         callbacks: &dyn HandshakeCallbacks,
     ) -> Result<(), InboundError> {
@@ -771,7 +781,7 @@ impl<S: FederationStore + ?Sized> InboundHandler<S> {
         validate_did(&msg.collective_did)?;
         Self::check_fresh(&msg.timestamp)?;
 
-        self.verify_msg_signature(&msg.collective_did, &msg, Some(&msg.signature), callbacks)
+        self.verify_msg_signature(&msg.collective_did, recipient_did, &msg, Some(&msg.signature), callbacks)
             .await?;
         self.check_rate_limit(&msg.collective_did).await?;
         self.check_replay(&msg.collective_did, "LINK_REVOKE", &msg.message_id).await?;
@@ -996,7 +1006,7 @@ mod tests {
         };
 
         let established = handler
-            .handle_commit(tenant_id, commit, &MockCallbacks)
+            .handle_commit(tenant_id, local_did, commit, &MockCallbacks)
             .await
             .unwrap();
 
@@ -1029,7 +1039,7 @@ mod tests {
         };
 
         let ack = handler
-            .handle_keepalive(tenant_id, keepalive, &MockCallbacks)
+            .handle_keepalive(tenant_id, "did:web:local", keepalive, &MockCallbacks)
             .await
             .unwrap();
 
@@ -1058,7 +1068,7 @@ mod tests {
             timestamp: clock::to_rfc3339(clock::now()),
         };
 
-        handler.handle_revoke(tenant_id, revoke, &MockCallbacks).await.unwrap();
+        handler.handle_revoke(tenant_id, "did:web:local", revoke, &MockCallbacks).await.unwrap();
 
         let sessions = store.list_sessions().await.unwrap();
         assert!(sessions.is_empty());
@@ -1085,7 +1095,7 @@ mod tests {
         };
 
         handler
-            .handle_link_request(tenant_id, msg, &MockCallbacks)
+            .handle_link_request(tenant_id, "did:web:local", msg, &MockCallbacks)
             .await
             .unwrap();
 
@@ -1117,7 +1127,7 @@ mod tests {
             timestamp: clock::to_rfc3339(clock::now()),
         };
 
-        let result = handler.handle_link_request(tenant_id, msg, &MockCallbacks).await;
+        let result = handler.handle_link_request(tenant_id, "did:web:local", msg, &MockCallbacks).await;
         assert!(result.is_err());
         match result.unwrap_err() {
             InboundError::Conflict(_) => {}
@@ -1147,7 +1157,7 @@ mod tests {
             timestamp: clock::to_rfc3339(clock::now()),
         };
 
-        handler.handle_link_revoke(tenant_id, msg, &MockCallbacks).await.unwrap();
+        handler.handle_link_revoke(tenant_id, "did:web:local", msg, &MockCallbacks).await.unwrap();
 
         let link_after = store.get_link(link.id).await.unwrap().unwrap();
         assert_eq!(link_after.status, LinkStatus::Revoked);
@@ -1222,7 +1232,7 @@ mod tests {
             timestamp: clock::to_rfc3339(clock::now()),
             signature: None,
         };
-        match handler.handle_keepalive(tenant_id, keepalive, &MockCallbacks).await {
+        match handler.handle_keepalive(tenant_id, "did:web:local", keepalive, &MockCallbacks).await {
             Err(InboundError::Forbidden(_)) => {}
             other => panic!("expected Forbidden, got {other:?}"),
         }
@@ -1253,18 +1263,18 @@ mod tests {
         // More forged copies than the per-DID budget, all with the real id.
         for _ in 0..(RATE_LIMIT_MAX_HITS + 5) {
             let r = handler
-                .handle_link_request(tenant_id, link_request("m-1", ts.clone()), &RejectingCallbacks)
+                .handle_link_request(tenant_id, "did:web:local", link_request("m-1", ts.clone()), &RejectingCallbacks)
                 .await;
             assert!(matches!(r, Err(InboundError::Forbidden(_))), "{r:?}");
         }
         // The genuine message still goes through...
         handler
-            .handle_link_request(tenant_id, link_request("m-1", ts.clone()), &MockCallbacks)
+            .handle_link_request(tenant_id, "did:web:local", link_request("m-1", ts.clone()), &MockCallbacks)
             .await
             .unwrap();
         // ...exactly once.
         let r = handler
-            .handle_link_request(tenant_id, link_request("m-1", ts), &MockCallbacks)
+            .handle_link_request(tenant_id, "did:web:local", link_request("m-1", ts), &MockCallbacks)
             .await;
         assert!(matches!(r, Err(InboundError::Conflict(_))), "{r:?}");
     }
@@ -1278,14 +1288,14 @@ mod tests {
         let mut msg = link_request("m-2", clock::to_rfc3339(clock::now()));
         msg.offered_cidrs = vec!["0.0.0.0/0".into()];
         assert!(matches!(
-            handler.handle_link_request(tenant_id, msg, &MockCallbacks).await,
+            handler.handle_link_request(tenant_id, "did:web:local", msg, &MockCallbacks).await,
             Err(InboundError::BadRequest(_))
         ));
 
         let mut msg = link_request("m-3", clock::to_rfc3339(clock::now()));
         msg.broker_url = "https://169.254.169.254".into();
         assert!(matches!(
-            handler.handle_link_request(tenant_id, msg, &MockCallbacks).await,
+            handler.handle_link_request(tenant_id, "did:web:local", msg, &MockCallbacks).await,
             Err(InboundError::BadRequest(_))
         ));
     }
@@ -1325,7 +1335,7 @@ mod tests {
 
         for bad in [&["0.0.0.0/0"][..], &["::/0"], &["not-a-cidr"], &["10.0.0.0/16"], &["10.9.1.0/24"]] {
             let r = handler
-                .handle_link_accept(tenant_id, link_accept(bad), &MockCallbacks)
+                .handle_link_accept(tenant_id, "did:web:local", link_accept(bad), &MockCallbacks)
                 .await;
             assert!(matches!(r, Err(InboundError::BadRequest(_))), "{bad:?}: {r:?}");
         }
@@ -1333,11 +1343,69 @@ mod tests {
         assert_eq!(still.status, LinkStatus::Pending);
 
         handler
-            .handle_link_accept(tenant_id, link_accept(&["10.5.0.0/24"]), &MockCallbacks)
+            .handle_link_accept(tenant_id, "did:web:local", link_accept(&["10.5.0.0/24"]), &MockCallbacks)
             .await
             .unwrap();
         let active = store.get_link(link.id).await.unwrap().unwrap();
         assert_eq!(active.status, LinkStatus::Active);
         assert_eq!(active.peer_cidrs, vec!["10.5.0.0/24".to_string()]);
+    }
+
+    /// Checks signatures against one sender key.
+    struct KeyCallbacks(ed25519_dalek::VerifyingKey);
+
+    #[async_trait]
+    impl HandshakeCallbacks for KeyCallbacks {
+        async fn sign(&self, _payload: &str) -> Result<String, CoordError> {
+            Ok("sig".to_string())
+        }
+        async fn verify_signature(&self, _: &str, payload: &str, sig: &str) -> Result<bool, CoordError> {
+            Ok(crate::signing::verify_detached(&self.0, payload, sig))
+        }
+        async fn evaluate_policy(&self, _: &str, _: &FederationType) -> Result<bool, CoordError> {
+            Ok(true)
+        }
+        fn get_local_routes(&self) -> Vec<RouteAnnouncement> {
+            vec![]
+        }
+    }
+
+    #[tokio::test]
+    async fn link_revoke_for_one_recipient_is_refused_at_another() {
+        let sender = "did:web:sender";
+        let key = ed25519_dalek::SigningKey::from_bytes(&[9u8; 32]);
+        let callbacks = KeyCallbacks(key.verifying_key());
+
+        let store = Arc::new(FederationMemoryStore::new());
+        let (tenant_b, tenant_c) = (TenantId::generate(), TenantId::generate());
+        store.create_link(make_active_link(tenant_b, sender)).await.unwrap();
+        store.create_link(make_active_link(tenant_c, sender)).await.unwrap();
+        let handler = InboundHandler::new(store.clone(), test_config());
+
+        let mut msg = LinkRevokeMessage {
+            message_id: "m-revoke".into(),
+            collective_did: sender.into(),
+            reason: None,
+            permanent: true,
+            signature: String::new(),
+            timestamp: clock::to_rfc3339(clock::now()),
+        };
+        msg.signature = crate::signing::sign_detached(
+            &key,
+            &message_signing_payload(&msg, "did:web:b").unwrap(),
+        );
+
+        let replayed = handler
+            .handle_link_revoke(tenant_c, "did:web:c", msg.clone(), &callbacks)
+            .await;
+        assert!(matches!(replayed, Err(InboundError::Forbidden(_))), "{replayed:?}");
+        assert!(store.find_active_link(tenant_c, sender).await.unwrap().is_some());
+
+        handler
+            .handle_link_revoke(tenant_b, "did:web:b", msg, &callbacks)
+            .await
+            .unwrap();
+        assert!(store.find_active_link(tenant_b, sender).await.unwrap().is_none());
+        assert!(store.find_active_link(tenant_c, sender).await.unwrap().is_some());
     }
 }

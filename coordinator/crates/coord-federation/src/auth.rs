@@ -23,23 +23,53 @@ pub type SignFn =
     Box<dyn Fn(&str) -> Pin<Box<dyn Future<Output = Result<String, CoordError>> + Send>> + Send + Sync>;
 
 
-/// Canonical signing payload of raw CFP JSON: RFC 8785 JCS without the `signature` member.
+/// Member that carries the audience DID in the signed bytes. It is never sent.
+pub const AUDIENCE_MEMBER: &str = "aud";
+
+/// Adds the audience to a message object and returns its JCS form.
+/// # Security
+/// A transmitted `aud` member is refused, because the signature would not cover it.
+fn canonical_for_audience(
+    mut message: serde_json::Value,
+    audience_did: &str,
+) -> Result<String, CoordError> {
+    if audience_did.is_empty() {
+        return Err(CoordError::Protocol("CFP audience is empty".into()));
+    }
+    let obj = message
+        .as_object_mut()
+        .ok_or_else(|| CoordError::Protocol("CFP message is not an object".into()))?;
+    obj.remove("signature");
+    if obj.contains_key(AUDIENCE_MEMBER) {
+        return Err(CoordError::Protocol("CFP message has an aud member".into()));
+    }
+    obj.insert(
+        AUDIENCE_MEMBER.to_string(),
+        serde_json::Value::String(audience_did.to_string()),
+    );
+    canonicalize(&message).map_err(|e| CoordError::Protocol(e.to_string()))
+}
+
+/// Canonical signing payload of raw CFP JSON: RFC 8785 JCS without `signature`, plus `aud`.
+/// `aud` is the DID of the collective that receives the message. Each side derives it.
 /// Byte-identical to the TS `signedPayload`, pinned by `tests/fixtures/cfp_vectors.json`.
 /// Verify over the received JSON, since it covers members this crate does not model.
-pub fn signed_payload(message: &serde_json::Value) -> Result<String, CoordError> {
-    let mut clone = message.clone();
-    if let Some(obj) = clone.as_object_mut() {
-        obj.remove("signature");
-    }
-    canonicalize(&clone).map_err(|e| CoordError::Protocol(e.to_string()))
+/// # Security
+/// A message for one collective does not verify at another collective.
+pub fn signed_payload(
+    message: &serde_json::Value,
+    audience_did: &str,
+) -> Result<String, CoordError> {
+    canonical_for_audience(message.clone(), audience_did)
 }
 
 /// Signs a message that has no `signature` yet and returns it with one.
 pub async fn sign_message(
     message: &serde_json::Value,
+    audience_did: &str,
     sign_fn: &SignFn,
 ) -> Result<serde_json::Value, CoordError> {
-    let payload = signed_payload(message)?;
+    let payload = signed_payload(message, audience_did)?;
     let signature = sign_fn(&payload).await?;
     let mut result = message.clone();
     if let Some(obj) = result.as_object_mut() {
@@ -48,11 +78,12 @@ pub async fn sign_message(
     Ok(result)
 }
 
-/// Verifies that `message.signature` is `did`'s signature over the rest of the message.
+/// Verifies that `message.signature` is `did`'s signature over the message for `audience_did`.
 /// `verify_fn` does the cryptographic check, per the `HandshakeCallbacks::verify_signature` contract.
 pub async fn verify_message_with_callback<F, Fut>(
     did: &str,
     message: &serde_json::Value,
+    audience_did: &str,
     verify_fn: F,
 ) -> Result<bool, CoordError>
 where
@@ -63,31 +94,31 @@ where
         Some(s) if !s.is_empty() => s,
         _ => return Ok(false),
     };
-    let Ok(payload) = signed_payload(message) else {
+    let Ok(payload) = signed_payload(message, audience_did) else {
         return Ok(false);
     };
     verify_fn(did, &payload, signature).await
 }
 
-/// The exact bytes signed for a CFP message: JCS of the object without `signature`, plus the wire `type` tag.
+/// The exact bytes signed for a CFP message: JCS of the object without `signature`, plus the wire `type` tag and `aud`.
 /// Signers and verifiers MUST both use this function. A hand-built payload breaks verification.
 /// The bytes equal what the TS service signs for the same message (see `src/cfp_vectors.rs`).
 /// A struct round-trip drops unmodelled members and skipped empty arrays.
 /// Such peer messages verify only via [`signed_payload`] over the received JSON.
 pub fn message_signing_payload<T: crate::protocol::CfpSigned>(
     message: &T,
+    audience_did: &str,
 ) -> Result<String, CoordError> {
     let mut value = serde_json::to_value(message)
         .map_err(|e| CoordError::Protocol(format!("cannot serialize {}: {e}", T::MESSAGE_TYPE)))?;
     let obj = value.as_object_mut().ok_or_else(|| {
         CoordError::Protocol(format!("{} did not serialize to an object", T::MESSAGE_TYPE))
     })?;
-    obj.remove("signature");
     obj.insert(
         "type".to_string(),
         serde_json::Value::String(T::MESSAGE_TYPE.to_string()),
     );
-    canonicalize(&value).map_err(|e| CoordError::Protocol(e.to_string()))
+    canonical_for_audience(value, audience_did)
 }
 
 /// Type tag of the challenge-response signing payload.
@@ -220,9 +251,10 @@ mod tests {
             "signature": "should-be-removed",
             "timestamp": "2026-01-01T00:00:00Z",
         });
-        let payload = signed_payload(&msg).unwrap();
+        let payload = signed_payload(&msg, "did:web:audience").unwrap();
         let parsed: serde_json::Value = serde_json::from_str(&payload).unwrap();
         assert!(parsed.get("signature").is_none());
+        assert_eq!(parsed.get("aud").unwrap(), "did:web:audience");
         assert_eq!(parsed.get("type").unwrap(), "HELLO");
         assert_eq!(
             parsed.get("collectiveDid").unwrap(),
@@ -334,8 +366,86 @@ mod tests {
             "collectiveDid": "did:web:test",
         });
 
-        let signed = sign_message(&msg, &sign_fn).await.unwrap();
+        let signed = sign_message(&msg, "did:web:audience", &sign_fn).await.unwrap();
         assert_eq!(signed.get("signature").unwrap().as_str().unwrap(), "added-sig");
         assert_eq!(signed.get("type").unwrap(), "HELLO");
+    }
+
+    fn real_signer(key: &ed25519_dalek::SigningKey) -> SignFn {
+        let key = key.clone();
+        Box::new(move |payload: &str| {
+            let sig = crate::signing::sign_detached(&key, payload);
+            Box::pin(async move { Ok(sig) })
+        })
+    }
+
+    async fn verifies_for(
+        key: &ed25519_dalek::SigningKey,
+        message: &serde_json::Value,
+        audience: &str,
+    ) -> bool {
+        let vk = key.verifying_key();
+        verify_message_with_callback("did:web:sender", message, audience, |_, payload, sig| {
+            let ok = crate::signing::verify_detached(&vk, payload, sig);
+            async move { Ok(ok) }
+        })
+        .await
+        .unwrap()
+    }
+
+    #[tokio::test]
+    async fn message_for_one_audience_does_not_verify_for_another() {
+        let key = ed25519_dalek::SigningKey::from_bytes(&[7u8; 32]);
+        let msg = serde_json::json!({
+            "type": "LINK_REVOKE",
+            "messageId": "m1",
+            "collectiveDid": "did:web:sender",
+            "permanent": true,
+            "timestamp": "2026-01-01T00:00:00Z",
+        });
+        let signed = sign_message(&msg, "did:web:b", &real_signer(&key)).await.unwrap();
+        assert!(verifies_for(&key, &signed, "did:web:b").await);
+        assert!(!verifies_for(&key, &signed, "did:web:c").await);
+    }
+
+    #[tokio::test]
+    async fn message_signed_without_audience_does_not_verify() {
+        let key = ed25519_dalek::SigningKey::from_bytes(&[7u8; 32]);
+        let mut msg = serde_json::json!({
+            "type": "KEEPALIVE",
+            "sessionId": "s1",
+            "sequenceNumber": 1,
+            "timestamp": "2026-01-01T00:00:00Z",
+        });
+        let bare = canonicalize(&msg).unwrap();
+        msg["signature"] = crate::signing::sign_detached(&key, &bare).into();
+        assert!(!verifies_for(&key, &msg, "did:web:b").await);
+    }
+
+    #[test]
+    fn transmitted_aud_member_and_empty_audience_are_refused() {
+        let msg = serde_json::json!({ "type": "KEEPALIVE", "aud": "did:web:b" });
+        assert!(signed_payload(&msg, "did:web:b").is_err());
+        assert!(signed_payload(&serde_json::json!({ "type": "KEEPALIVE" }), "").is_err());
+    }
+
+    #[test]
+    fn struct_and_value_payloads_are_equal() {
+        let ka = crate::protocol::KeepaliveMessage {
+            session_id: "s1".into(),
+            sequence_number: 1,
+            timestamp: "2026-01-01T00:00:00Z".into(),
+            signature: None,
+        };
+        let value = serde_json::json!({
+            "type": "KEEPALIVE",
+            "sessionId": "s1",
+            "sequenceNumber": 1,
+            "timestamp": "2026-01-01T00:00:00Z",
+        });
+        assert_eq!(
+            message_signing_payload(&ka, "did:web:b").unwrap(),
+            signed_payload(&value, "did:web:b").unwrap()
+        );
     }
 }

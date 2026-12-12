@@ -84,17 +84,18 @@ fn fail(mut state: HandshakeState, error: &str) -> (HandshakeState, String) {
     (state, error.to_string())
 }
 
-/// Verifies `message`'s detached signature by `did` over [`message_signing_payload`], the bytes the sender signed.
+/// Verifies `message`'s detached signature by `did` over [`message_signing_payload`] for `audience_did`.
 async fn verify_signed<T: crate::protocol::CfpSigned>(
     did: &str,
     message: &T,
     signature: &str,
+    audience_did: &str,
     callbacks: &dyn HandshakeCallbacks,
 ) -> bool {
     if signature.is_empty() {
         return false;
     }
-    let Ok(payload) = message_signing_payload(message) else {
+    let Ok(payload) = message_signing_payload(message, audience_did) else {
         return false;
     };
     callbacks
@@ -153,7 +154,9 @@ pub async fn initiate_hello(
         timestamp,
     };
     // Sign exactly what the receiver rebuilds (see `message_signing_payload`).
-    message.signature = callbacks.sign(&message_signing_payload(&message)?).await?;
+    message.signature = callbacks
+        .sign(&message_signing_payload(&message, remote_did)?)
+        .await?;
 
     state.phase = HandshakePhase::HelloSent;
     state.remote_did = Some(remote_did.to_string());
@@ -172,7 +175,7 @@ pub async fn handle_hello(
     local_capabilities: &[Capability],
     callbacks: &dyn HandshakeCallbacks,
 ) -> Result<(HandshakeState, ChallengeMessage), (HandshakeState, String)> {
-    if !verify_signed(&hello.collective_did, hello, &hello.signature, callbacks).await {
+    if !verify_signed(&hello.collective_did, hello, &hello.signature, &state.local_did, callbacks).await {
         return Err(fail(state, "Invalid HELLO signature"));
     }
 
@@ -229,7 +232,8 @@ pub async fn handle_hello(
         signature: String::new(),
         timestamp,
     };
-    let signed = match message_signing_payload(&message) {
+    // The CHALLENGE is a reply: its audience is the collective that sent the HELLO.
+    let signed = match message_signing_payload(&message, &hello.collective_did) {
         Ok(payload) => callbacks.sign(&payload).await,
         Err(e) => Err(e),
     };
@@ -274,7 +278,7 @@ pub async fn handle_challenge(
     if challenge.collective_did != remote_did {
         return Err(fail(state, "CHALLENGE from unexpected sender"));
     }
-    if !verify_signed(&remote_did, challenge, &challenge.signature, callbacks).await {
+    if !verify_signed(&remote_did, challenge, &challenge.signature, &state.local_did, callbacks).await {
         return Err(fail(state, "Invalid CHALLENGE signature"));
     }
 
@@ -306,7 +310,7 @@ pub async fn handle_challenge(
         signature: String::new(),
         timestamp,
     };
-    let signed = match message_signing_payload(&message) {
+    let signed = match message_signing_payload(&message, &remote_did) {
         Ok(payload) => callbacks.sign(&payload).await,
         Err(e) => Err(e),
     };
@@ -363,7 +367,7 @@ pub async fn handle_commit(
     }
 
     // The peer must sign the COMMIT itself: routes, timestamp, and challenge response.
-    if !verify_signed(&remote_did, commit, &commit.signature, callbacks).await {
+    if !verify_signed(&remote_did, commit, &commit.signature, &state.local_did, callbacks).await {
         return Err(fail(state, "Invalid COMMIT signature"));
     }
 
@@ -393,7 +397,7 @@ pub async fn handle_commit(
         signature: String::new(),
         timestamp,
     };
-    let signed = match message_signing_payload(&message) {
+    let signed = match message_signing_payload(&message, &remote_did) {
         Ok(payload) => callbacks.sign(&payload).await,
         Err(e) => Err(e),
     };
@@ -427,7 +431,7 @@ pub async fn handle_established(
     if established.session_id.is_empty() {
         return fail(state, "ESTABLISHED without session id").0;
     }
-    if !verify_signed(&remote_did, established, &established.signature, callbacks).await {
+    if !verify_signed(&remote_did, established, &established.signature, &state.local_did, callbacks).await {
         return fail(state, "Invalid ESTABLISHED signature").0;
     }
 
@@ -842,7 +846,7 @@ mod tests {
         let mallory = RealCallbacks::new("did:web:mallory", vec![]);
         commit.collective_did = "did:web:mallory".into();
         commit.signature = mallory
-            .sign(&message_signing_payload(&commit).unwrap())
+            .sign(&message_signing_payload(&commit, "did:web:beta").unwrap())
             .await
             .unwrap();
         let err = handle_commit(b_state, &commit, &beta).await.unwrap_err();
@@ -863,7 +867,7 @@ mod tests {
         let mut forged = commit.clone();
         forged.challenge_signature = alpha.sign(&nonce).await.unwrap();
         forged.signature = alpha
-            .sign(&message_signing_payload(&forged).unwrap())
+            .sign(&message_signing_payload(&forged, "did:web:beta").unwrap())
             .await
             .unwrap();
         let err = handle_commit(b_state, &forged, &beta).await.unwrap_err();
@@ -890,7 +894,7 @@ mod tests {
                 .unwrap();
         challenge.nonce = r#"{"type":"LINK_REVOKE"}"#.into();
         challenge.signature = beta
-            .sign(&message_signing_payload(&challenge).unwrap())
+            .sign(&message_signing_payload(&challenge, "did:web:alpha").unwrap())
             .await
             .unwrap();
         let err = handle_challenge(a_state, &challenge, &alpha).await.unwrap_err();
@@ -912,8 +916,28 @@ mod tests {
             signature: String::new(),
             timestamp: clock::to_rfc3339(clock::now()),
         };
-        est.signature = mallory.sign(&message_signing_payload(&est).unwrap()).await.unwrap();
+        est.signature = mallory.sign(&message_signing_payload(&est, "did:web:alpha").unwrap()).await.unwrap();
         let state = handle_established(state, &est, &alpha).await;
         assert_eq!(state.phase, HandshakePhase::Failed);
+    }
+
+    #[tokio::test]
+    async fn real_signatures_reject_hello_for_another_collective() {
+        let alpha = RealCallbacks::new("did:web:alpha", vec![]);
+        let gamma = RealCallbacks::new("did:web:gamma", vec![]);
+        let (_, hello) = initiate_hello(
+            create_handshake("did:web:alpha"),
+            "did:web:beta",
+            FederationType::Peer,
+            vec![],
+            vec![],
+            &alpha,
+        )
+        .await
+        .unwrap();
+        let err = handle_hello(create_handshake("did:web:gamma"), &wire(&hello), &[], &[], &gamma)
+            .await
+            .unwrap_err();
+        assert!(err.1.contains("Invalid HELLO signature"), "{}", err.1);
     }
 }
