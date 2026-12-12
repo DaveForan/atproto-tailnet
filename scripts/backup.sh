@@ -12,6 +12,9 @@
 # ---------------------------------------------------------------------------
 set -euo pipefail
 
+# The archive holds the database, the control key and the TLS keys.
+umask 077
+
 BACKUP_DIR="${1:-./backups}"
 TIMESTAMP="$(date +%Y%m%d-%H%M%S)"
 BACKUP_NAME="atproto-tailnet-${TIMESTAMP}"
@@ -54,12 +57,20 @@ fi
 
 echo "==> Saving environment (redacted)..."
 if [ -f .env ]; then
-  grep -v -E '(SECRET|PASSWORD|PRIVATE_KEY|TOKEN)' .env > "${WORK_DIR}/env-redacted.txt" || true
-  echo "    Redacted .env saved (secrets stripped)"
+  # Allow-list: a variable that is not in this list can be a secret.
+  SAFE_VARS='PUBLIC_URL|BASE_DOMAIN|APP_DOMAIN|CONTROL_DOMAIN|DERP_DOMAIN|SERVICE_DOMAIN'
+  SAFE_VARS+='|OPERATOR_DIDS|LOG_LEVEL|PORT|FEDERATION_ENABLED|FEDERATION_RELAY_NETWORK'
+  SAFE_VARS+='|WEBHOOK_ALLOW_PRIVATE|TENANT_PUBLIC_PORT|STUN_PORT|EDGE_SUBNET|CADDY_EDGE_IP'
+  SAFE_VARS+='|TAILNET_DNS_UPSTREAM|GATEWAY_UDP_LISTEN|GATEWAY_ENDPOINTS|COORD_LISTEN'
+  SAFE_VARS+='|POSTGRES_USER|POSTGRES_DB|TLS_STRATEGY|CADDY_DNS_PLUGINS|CADDY_HTTP_PORT'
+  SAFE_VARS+='|CADDY_HTTPS_PORT|AWS_REGION'
+  grep -E "^(${SAFE_VARS})=" .env > "${WORK_DIR}/env-redacted.txt" || true
+  echo "    Non-secret settings of .env saved"
 fi
 
 echo "==> Creating final archive..."
 tar czf "${BACKUP_DIR}/${BACKUP_NAME}.tar.gz" -C "${BACKUP_DIR}" "${BACKUP_NAME}"
+chmod 600 "${BACKUP_DIR}/${BACKUP_NAME}.tar.gz"
 rm -rf "${WORK_DIR}"
 
 SIZE=$(du -h "${BACKUP_DIR}/${BACKUP_NAME}.tar.gz" | cut -f1)

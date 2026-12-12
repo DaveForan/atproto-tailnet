@@ -216,6 +216,8 @@ Resources:
           git clone https://github.com/your-org/atproto-tailnet.git /opt/atproto-tailnet
           cd /opt/atproto-tailnet
 
+          # .env holds secrets: readable by root only
+          install -m 600 /dev/null .env
           cat > .env <<'ENVEOF'
           DATABASE_URL=postgresql://atproto_tailnet:${DBPassword}@${DBInstance.Endpoint.Address}:5432/atproto_tailnet
           SESSION_SECRET=${SessionSecret}

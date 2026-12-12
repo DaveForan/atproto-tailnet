@@ -2,9 +2,13 @@
 # strategy directory at /etc/caddy/tls-strategy/ (global.caddy + site.caddy).
 # See caddy/tls-strategies/ for available strategies.
 {
-	# Set per deployment; docker-compose.coordinator.yml binds it to the
-	# private caddy_admin network so only the app can reach it.
-	admin {$CADDY_ADMIN_LISTEN:0.0.0.0:2019}
+	# docker-compose.coordinator.yml binds it to the private caddy_admin
+	# network so only the app can reach it. Unset: loopback only.
+	admin {$CADDY_ADMIN_LISTEN:localhost:2019}
+
+	# The container has a read-only root: Caddy cannot add its local CA to
+	# the trust store, and nothing in the container uses that store.
+	skip_install_trust
 
 	servers :443 {
 		name tailnet_proxy

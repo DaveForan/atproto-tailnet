@@ -64,7 +64,8 @@ fi
 
 echo "==> Setting up environment"
 if [ ! -f .env ]; then
-  cp .env.coordinator.example .env
+  # .env holds generated secrets: readable by root only
+  install -m 600 .env.coordinator.example .env
   # Generate strong secrets so placeholders never reach production.
   for var in SESSION_SECRET POSTGRES_PASSWORD COORDINATOR_API_KEY; do
     sed -i "s|^${var}=.*|${var}=$(openssl rand -hex 32)|" .env

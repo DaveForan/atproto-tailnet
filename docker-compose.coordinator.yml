@@ -37,9 +37,9 @@ services:
       COORD_ROLE: control
       COORD_LISTEN: "0.0.0.0:9443"
       COORD_STORE_BACKEND: postgres
-      # Caddy forwards device connections; trust its X-Forwarded-For so device
-      # sign-in shows the real requester address.
-      COORD_TRUSTED_PROXIES: ${EDGE_SUBNET:-10.250.251.0/24}
+      # Caddy forwards device connections. Only its address can set
+      # X-Forwarded-For: other containers on the edge network cannot.
+      COORD_TRUSTED_PROXIES: ${CADDY_EDGE_IP:-10.250.251.250}/32
       COORD_CONTROL_KEY_PATH: /var/lib/coordinator/control.key
       # HTTPS service names (ADR-0038). The relay service runs the gateway.
       COORD_SERVICE_DOMAIN: ${SERVICE_DOMAIN:-svc.${BASE_DOMAIN:?BASE_DOMAIN must be set}}
@@ -86,6 +86,7 @@ services:
       COORD_ROLE: relay
       COORD_LISTEN: "0.0.0.0:9443"
       COORD_STORE_BACKEND: postgres
+      COORD_TRUSTED_PROXIES: ${CADDY_EDGE_IP:-10.250.251.250}/32
       COORD_DERP_HOSTNAME: ${DERP_DOMAIN:?DERP_DOMAIN must be set (relay and gateway)}
       COORD_DERP_KEY_PATH: /var/lib/relay/derp.key
       COORD_GATEWAY_SECRET_PATH: /var/lib/relay/gateway.key
@@ -241,8 +242,9 @@ services:
       # Single-organisation self-hosting only: allow webhooks to private hosts
       WEBHOOK_ALLOW_PRIVATE: ${WEBHOOK_ALLOW_PRIVATE:-false}
       FEDERATION_ENABLED: ${FEDERATION_ENABLED:-false}
-      # Caddy is the single proxy in front of the app
-      TRUST_PROXY: "1"
+      # Caddy is the single proxy in front of the app. Its two addresses (edge, caddy_admin) are trusted,
+      # not a hop count: another container cannot send a forged X-Forwarded-For
+      TRUST_PROXY: "${CADDY_EDGE_IP:-10.250.251.250},10.250.250.2"
       OPERATOR_DIDS: ${OPERATOR_DIDS:-}
       # The coordinator is the control plane. Both values are required.
       COORDINATOR_URL: http://coordinator:9443
@@ -293,6 +295,14 @@ services:
       args:
         CADDY_DNS_PLUGINS: ${CADDY_DNS_PLUGINS:-}
     restart: unless-stopped
+    # Caddy runs as root and binds 80 and 443. Its writable paths are the
+    # /data and /config volumes.
+    cap_drop: [ALL]
+    cap_add: [NET_BIND_SERVICE]
+    security_opt: ["no-new-privileges:true"]
+    read_only: true
+    tmpfs:
+      - /tmp
     depends_on:
       app:
         condition: service_healthy
@@ -326,14 +336,18 @@ services:
       HETZNER_API_TOKEN: ${HETZNER_API_TOKEN:-}
       VULTR_API_KEY: ${VULTR_API_KEY:-}
     volumes:
-      - ./Caddyfile.coordinator.production:/etc/caddy/Caddyfile
+      - ./Caddyfile.coordinator.production:/etc/caddy/Caddyfile:ro
       - ./caddy/tls-strategies/${TLS_STRATEGY:-on-demand}:/etc/caddy/tls-strategy:ro
       # Only used by TLS_STRATEGY=manual (wildcard.pem + wildcard.key)
       - ${CADDY_CERTS_DIR:-./caddy/certs}:/etc/caddy/certs:ro
       - caddy_data:/data
       - caddy_config:/config
     networks:
+      # Fixed address: the coordinator and the relay trust X-Forwarded-For
+      # from this address only. It must be in EDGE_SUBNET. Docker gives the
+      # low addresses to the other containers, so use a high one.
       edge:
+        ipv4_address: ${CADDY_EDGE_IP:-10.250.251.250}
       caddy_admin:
         ipv4_address: 10.250.250.2
 

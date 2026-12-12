@@ -33,7 +33,7 @@ RUN for d in crates/*/; do mkdir -p "$d/src" && echo "" > "$d/src/lib.rs"; done 
     mkdir -p crates/coord-server/src && echo "fn main() {}" > crates/coord-server/src/main.rs
 
 # Pre-build dependencies (cached unless Cargo.toml/lock change)
-RUN cargo build --release --package coord-server 2>/dev/null || true
+RUN cargo build --release --locked --package coord-server 2>/dev/null || true
 
 # Copy real source and migrations
 COPY crates/ crates/
@@ -44,10 +44,10 @@ COPY migrations_sqlite/ migrations_sqlite/
 # Touch real sources so cargo does not reuse the stub-lib artifacts above
 # (COPY preserves older mtimes, which cargo would treat as up to date).
 RUN find crates -name "*.rs" -exec touch {} + && \
-    cargo build --release --package coord-server
+    cargo build --release --locked --package coord-server
 
 # ---- runtime stage -------------------------------------------------------
-FROM alpine:3.21@sha256:bc21487101ae47172509130ee1092cc273a831968d64b617776d1f69c81e42ab
+FROM alpine:3.24@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf
 
 RUN apk add --no-cache tini ca-certificates \
     && mkdir -p /var/lib/coordinator \

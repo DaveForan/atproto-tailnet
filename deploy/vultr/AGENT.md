@@ -153,18 +153,21 @@ ssh root@<ip> 'REPO_URL=https://github.com/your-org/atproto-tailnet.git BRANCH=m
 
 ### 6. Configure environment
 
-On the first run, the bootstrap script generates the secrets, sets `TLS_STRATEGY=vultr`, and exits. Set the remaining values over SSH:
+On the first run, the bootstrap script generates the secrets, sets `TLS_STRATEGY=vultr`, and exits. Set the remaining values over SSH. The server reads the commands from stdin, and `printf` is a shell builtin, so the API key is not in a command line:
 
 ```sh
-ssh root@<ip> bash -c "
+ssh root@<ip> 'bash -s' <<EOF
+set -eu
+umask 077
 cd /opt/atproto-tailnet
 sed -i 's|^PUBLIC_URL=.*|PUBLIC_URL=https://${APP_SUBDOMAIN}.${domain}|' .env
 sed -i 's|^BASE_DOMAIN=.*|BASE_DOMAIN=${TS_SUBDOMAIN}.${domain}|' .env
 sed -i 's|^# APP_DOMAIN=.*|APP_DOMAIN=${APP_SUBDOMAIN}.${domain}|' .env
-sed -i 's|^VULTR_API_KEY=.*|VULTR_API_KEY=${VULTR_API_KEY}|' .env
 sed -i 's|^# OPERATOR_DIDS=.*|OPERATOR_DIDS=${OPERATOR_DIDS}|' .env
-chmod 600 .env
-"
+grep -v '^VULTR_API_KEY=' .env > .env.new
+printf 'VULTR_API_KEY=%s\n' '${VULTR_API_KEY}' >> .env.new
+mv .env.new .env
+EOF
 ```
 
 Do not set `FEDERATION_ENABLED`. Federation is off by default. It is deferred (ADR-0033): its relay containers need the Docker socket, and the stack does not send traffic between instances. The app still uses `FEDERATION_KEY_ENCRYPTION_KEY` for collective signing keys and credentials.

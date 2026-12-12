@@ -198,6 +198,8 @@ cd /opt/atproto-tailnet
 Edit `.env`:
 
 ```sh
+# Only root can read the new file
+umask 077
 cat > .env << 'ENVEOF'
 # Database
 POSTGRES_USER=atproto_tailnet

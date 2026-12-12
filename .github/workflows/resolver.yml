@@ -1,0 +1,34 @@
+name: Resolver DNSSEC
+
+# The DNSSEC root trust anchor is in the pinned base image of deploy/resolver.
+# The weekly run fails when a root key change makes that anchor stale.
+on:
+  push:
+    paths:
+      - deploy/resolver/**
+      - scripts/check-resolver-dnssec.sh
+      - .github/workflows/resolver.yml
+  pull_request:
+    paths:
+      - deploy/resolver/**
+      - scripts/check-resolver-dnssec.sh
+      - .github/workflows/resolver.yml
+  schedule:
+    - cron: "23 5 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# Actions are pinned to a commit; the comment gives the tag.
+jobs:
+  dnssec:
+    name: Resolver validates DNSSEC
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build the resolver and check validation
+        run: sh scripts/check-resolver-dnssec.sh

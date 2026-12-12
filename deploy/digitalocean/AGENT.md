@@ -199,7 +199,7 @@ ssh root@"$DROPLET_IP" "git clone --branch $BRANCH $REPO_URL /opt/atproto-tailne
 
 ### 7. Generate secrets and write .env
 
-Generate all secrets locally. Then write the .env file to the Droplet in one operation. Substitute all variables before you send the file.
+Generate all secrets locally. Then write the .env file to the Droplet in one operation. Substitute all variables before you send the file. The command makes an empty `.env` with mode 600 first, so no other user can read the secrets at any time.
 
 ```sh
 SESSION_SECRET=$(openssl rand -hex 32)
@@ -210,7 +210,7 @@ FEDERATION_KEY_ENCRYPTION_KEY=$(openssl rand -hex 32)
 APP_DOMAIN="${APP_SUBDOMAIN}.${DOMAIN}"
 BASE_DOMAIN="${TENANT_SUBDOMAIN}.${DOMAIN}"
 
-ssh root@"$DROPLET_IP" "cat > /opt/atproto-tailnet/.env" <<EOF
+ssh root@"$DROPLET_IP" "install -m 600 /dev/null /opt/atproto-tailnet/.env && cat > /opt/atproto-tailnet/.env" <<EOF
 # Database
 POSTGRES_USER=atproto_tailnet
 POSTGRES_PASSWORD=${POSTGRES_PASSWORD}
@@ -245,8 +245,6 @@ TLS_STRATEGY=digitalocean
 DO_AUTH_TOKEN=${DO_DNS_TOKEN}
 CADDY_DNS_PLUGINS=github.com/caddy-dns/digitalocean
 EOF
-
-ssh root@"$DROPLET_IP" "chmod 600 /opt/atproto-tailnet/.env"
 ```
 
 Do not set `FEDERATION_ENABLED`. Federation is off by default. It is deferred (ADR-0033). Its relay containers need the Docker socket, and the stack does not send traffic between instances, so federation links carry no traffic. The app still uses `FEDERATION_KEY_ENCRYPTION_KEY` for collective signing keys and credentials.
@@ -390,6 +388,23 @@ ssh root@"$DROPLET_IP" "cd /opt/atproto-tailnet && docker compose -f docker-comp
 ssh root@"$DROPLET_IP" "cd /opt/atproto-tailnet && docker compose -f docker-compose.coordinator.yml logs --tail 50"
 ```
 
+## Scope of the DNS token
+
+A DigitalOcean token with the `domain` scope can change the records of every DNS zone in its team. DigitalOcean cannot limit a token to one zone. If the Droplet is compromised, the attacker gets `DO_DNS_TOKEN` and thus control of all those zones.
+
+- Put the zone of this instance in its own DigitalOcean team. Create `DO_DNS_TOKEN` in that team.
+- As an alternative, use `TLS_STRATEGY=acmedns` (see `caddy/tls-strategies/acmedns/`). Its credential can only write the ACME challenge record.
+
+## Update an existing install
+
+Do not repeat the steps of this guide for an update. Use `deploy/deploy.sh` from a clone on your workstation that is equal to the pushed branch:
+
+```sh
+DEPLOY_HOST=root@"$DROPLET_IP" deploy/deploy.sh
+```
+
+The script makes a database backup, builds the images, tests the migrations on a copy of the database, and starts the new containers. See "Updating" in `docs/deployment.md`.
+
 ## Backups
 
 Back up these two Docker volumes:
@@ -442,8 +457,9 @@ ssh root@"$DROPLET_IP" "cd /opt/atproto-tailnet && docker compose -f docker-comp
 
 # Verify the domain is in DO DNS (workstation token)
 doctl compute domain records list "$DOMAIN"
-# Verify the token in .env on the Droplet can read the domain records
-ssh root@"$DROPLET_IP" 'curl -sf -H "Authorization: Bearer $(grep ^DO_AUTH_TOKEN= /opt/atproto-tailnet/.env | cut -d= -f2-)" https://api.digitalocean.com/v2/domains/'"$DOMAIN"'/records >/dev/null && echo OK'
+# Verify the token in .env on the Droplet can read the domain records.
+# curl reads the header from stdin, so the token is not in a command line.
+ssh root@"$DROPLET_IP" 'printf "Authorization: Bearer %s\n" "$(grep ^DO_AUTH_TOKEN= /opt/atproto-tailnet/.env | cut -d= -f2-)" | curl -sf -H @- https://api.digitalocean.com/v2/domains/'"$DOMAIN"'/records >/dev/null && echo OK'
 
 # Verify the TLS strategy mount is correct
 ssh root@"$DROPLET_IP" "docker exec \$(docker ps -qf name=caddy) ls /etc/caddy/tls-strategy/"
@@ -495,8 +511,11 @@ ssh root@"$DROPLET_IP" "cd /opt/atproto-tailnet && docker compose -f docker-comp
 # Check postgres is running and healthy
 ssh root@"$DROPLET_IP" "cd /opt/atproto-tailnet && docker compose -f docker-compose.coordinator.yml ps postgres"
 
-# Verify POSTGRES_PASSWORD in .env matches DATABASE_URL
-ssh root@"$DROPLET_IP" "grep POSTGRES_PASSWORD /opt/atproto-tailnet/.env"
+# Verify POSTGRES_PASSWORD is set once. This prints a count, not the value.
+ssh root@"$DROPLET_IP" "grep -c '^POSTGRES_PASSWORD=' /opt/atproto-tailnet/.env"
+# Expected: 1
+# Verify it matches DATABASE_URL. This prints only "match" or "MISMATCH".
+ssh root@"$DROPLET_IP" 'cd /opt/atproto-tailnet && p="$(grep "^POSTGRES_PASSWORD=" .env | cut -d= -f2-)" && grep "^DATABASE_URL=" .env | grep -qF ":$p@" && echo match || echo MISMATCH'
 ```
 
 ### Out of memory

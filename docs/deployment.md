@@ -54,8 +54,10 @@ the [configuration reference](site/reference/configuration.md).
 | `COORDINATOR_URL` | Yes | -- | URL of the Rust coordinator (e.g. `http://coordinator:9443`). The app does not start without it |
 | `COORDINATOR_API_KEY` | Yes | -- | Bearer token for the coordinator admin API. Must be equal to `COORD_ADMIN_KEY` |
 | `APP_DOMAIN` | Yes | -- | Domain of the dashboard, the API and `/mcp`. Caddy uses it. The app does not derive it from `PUBLIC_URL` |
-| `TRUST_PROXY` | Behind a proxy | `0` | Reverse-proxy hops to trust. Must be `1` behind Caddy, or sign-in fails. The compose files set it |
+| `TRUST_PROXY` | Behind a proxy | `0` | Reverse-proxy hops to trust (`1` behind one proxy), or the addresses of the proxies (comma-separated). Without it, sign-in fails behind Caddy. The compose file sets the addresses of Caddy |
 | `CADDY_DNS_PLUGINS` | DNS-01 | -- | Caddy DNS module for your `TLS_STRATEGY`, for example `github.com/caddy-dns/digitalocean`. Add `@version` to pin a version. `Dockerfile.caddy` pins `github.com/caddy-dns/digitalocean` when you give no version |
+| `EDGE_SUBNET` | No | `10.250.251.0/24` | Subnet of the Docker network between Caddy and the services behind it |
+| `CADDY_EDGE_IP` | No | `10.250.251.250` | Fixed address of Caddy in `EDGE_SUBNET`. The coordinator and the relay accept `X-Forwarded-For` from this address only. If you change `EDGE_SUBNET`, set a high address in the new subnet |
 | `CADDY_CERTS_DIR` | Manual | `./caddy/certs` | Folder with `wildcard.pem` and `wildcard.key` for `TLS_STRATEGY=manual` |
 | `WEBHOOK_ALLOW_PRIVATE` | No | `false` | Set `true` only for single-organisation self-hosting. It lets notification webhooks reach private addresses |
 | `OPERATOR_DIDS` | Yes (production) | -- | Comma-separated DIDs of the instance operators, for example `did:plc:abc123`. Only operators (and the "tailnet creators" they designate) get a tailnet; everyone else who signs in sees invitations or can request to join the default tailnet. Operators get the operator API (`/api/operator/*`). If it is empty the app logs a loud warning and nobody can create a tailnet |
@@ -130,6 +132,12 @@ Caddy needs a DigitalOcean API token to make the DNS-01 challenge records.
 
 If you cannot limit the scopes, use a read and write token. Do not use the
 token of your workstation `doctl` on the server.
+
+A token with the `domain` scopes can change the records of every DNS zone in
+its team. DigitalOcean cannot limit a token to one zone. Put the zone of this
+instance in its own DigitalOcean team, and create the token there. As an
+alternative, use `TLS_STRATEGY=acmedns`: its credential can only write the
+ACME challenge record.
 
 ### 3. Run the setup script
 
@@ -465,7 +473,8 @@ It does not need the Docker socket:
 git clone https://github.com/your-org/atproto-tailnet.git
 cd atproto-tailnet
 
-cp .env.coordinator.example .env
+# .env holds secrets: only your user can read it
+install -m 600 .env.coordinator.example .env
 # Edit .env with production values (COORDINATOR_API_KEY, SESSION_SECRET, etc.)
 
 docker compose -f docker-compose.coordinator.yml up -d
@@ -635,7 +644,7 @@ Also back up the `coord_data` volume. It holds the Noise control key. See
   keep it in version control.
 - `OPERATOR_DIDS` controls who gets a tailnet and who can use the operator
   API. Set it before the first sign-in.
-- `TRUST_PROXY` must be `1` behind Caddy. Do not set it when the app is
+- `TRUST_PROXY` must be `1`, or the addresses of Caddy, behind Caddy. Do not set it when the app is
   directly on the internet. A wrong value lets clients fake their IP address
   for the rate limits.
 - `COORDINATOR_API_KEY` and `COORD_ADMIN_KEY` must be equal and strong. This

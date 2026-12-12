@@ -13,6 +13,10 @@
 
 set -eu
 
+# The backup and the logs in /tmp are for this user only.
+umask 077
+rm -f /tmp/deploy-build.log /tmp/deploy-restore.err /tmp/deploy-migrate.log /tmp/deploy-up.log
+
 EXPECTED="${1:?usage: remote-deploy.sh <expected-commit> [--restart-all]}"
 RESTART_ALL="${2:-}"
 COMPOSE_FILE="${COMPOSE_FILE:-docker-compose.coordinator.yml}"
@@ -45,7 +49,7 @@ $C ps --status running --services </dev/null | grep -qx postgres || fail "postgr
 mkdir -p "$BACKUP_DIR"
 chmod 700 "$BACKUP_DIR"
 BACKUP="$BACKUP_DIR/pre-$(git rev-parse --short HEAD)-$(date -u +%Y%m%d-%H%M%S).sql.gz"
-( umask 077; $C exec -T postgres pg_dump -U "$PG_USER" "$PG_DB" </dev/null | gzip > "$BACKUP" )
+$C exec -T postgres pg_dump -U "$PG_USER" "$PG_DB" </dev/null | gzip > "$BACKUP"
 gzip -t "$BACKUP" || fail "the backup is not a valid gzip file"
 [ "$(gunzip -c "$BACKUP" | head -c 2000 | grep -c 'PostgreSQL database dump')" -ge 1 ] || fail "the backup is not a database dump"
 echo "backup: $BACKUP ($(du -h "$BACKUP" | cut -f1))"
@@ -70,11 +74,13 @@ gunzip -c "$BACKUP" | $C exec -T postgres psql -U "$PG_USER" -d "$DRY_DB" -q -v 
   || { tail -5 /tmp/deploy-restore.err; fail "the backup does not restore"; }
 count() { $C exec -T postgres psql -U "$PG_USER" -d "$1" -At -c "SELECT (SELECT count(*) FROM users) || ' users, ' || (SELECT count(*) FROM tenants) || ' tailnets, ' || (SELECT count(*) FROM coord_nodes) || ' devices'" </dev/null; }
 BEFORE="$(count "$DRY_DB")"
-docker run --rm --network "$NETWORK" -e DATABASE_URL="$DRY_URL" --entrypoint npx "${PROJECT}-app" drizzle-kit migrate </dev/null >/tmp/deploy-migrate.log 2>&1 \
+# Secrets go through the environment: all users can read a command line.
+DATABASE_URL="$DRY_URL" docker run --rm --network "$NETWORK" -e DATABASE_URL --entrypoint npx "${PROJECT}-app" drizzle-kit migrate </dev/null >/tmp/deploy-migrate.log 2>&1 \
   || { tail -15 /tmp/deploy-migrate.log | grep -v 'postgresql://'; fail "the service migrations failed on the copy"; }
-docker run -d --name deploy-dryrun-coord --network "$NETWORK" \
+DRY_ADMIN_KEY="$(head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n')"
+DATABASE_URL="$DRY_URL" COORD_ADMIN_KEY="$DRY_ADMIN_KEY" docker run -d --name deploy-dryrun-coord --network "$NETWORK" \
   -e COORD_ROLE=control -e COORD_STORE_BACKEND=postgres -e COORD_LISTEN=0.0.0.0:9443 \
-  -e DATABASE_URL="$DRY_URL" -e COORD_ADMIN_KEY="$(head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n')" \
+  -e DATABASE_URL -e COORD_ADMIN_KEY \
   -e COORD_CONTROL_KEY_PATH=/tmp/control.key "${PROJECT}-coordinator" </dev/null >/dev/null
 ok=""
 for _ in $(seq 1 30); do

@@ -10,3 +10,6 @@ data/
 # Local settings of deploy/deploy.sh
 deploy/deploy.env
 .claude/worktrees/
+
+# Archives of scripts/backup.sh (database, control key, TLS keys)
+backups/
