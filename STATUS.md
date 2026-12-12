@@ -1,20 +1,22 @@
 # Status memo
 
-Last updated: 2026-11-26. Code as of `6d87003` on `master`, plus uncommitted work (next steps, item 6). CI is green (TS, Rust, clippy `-D warnings`, `cargo doc`, `cargo audit`).
+Last updated: 2026-12-11. Code at `master` (handle-resolution hardening, on top of `cce8b1c`). CI was red from 2026-11-26 to 2026-12-11 only because `cargo audit` found new advisories; this update fixes them.
 
 ## Where we are
 
-The single-instance product is ready to deploy. Federation is off and deferred (ADR-0033).
+The single-instance product runs in production. Federation is off and deferred (ADR-0033).
+
+Production (as last known, 2026-12-05): the `relay` container runs `cce8b1c`. The `coordinator` and `app` containers run older code: ADR-0039, ADR-0040, the 8-page dashboard and ADR-0042 are **not deployed yet**. Check on the Droplet before the next deploy.
 
 Recent work, newest first:
 
-- **Headscale mode removed (ADR-0040).** The Rust coordinator is the only control plane. `COORDINATOR_URL` and `COORDINATOR_API_KEY` are required. Not yet deployed.
-- **Gateway certificate scope (ADR-0038).** Named HTTPS services now live at `<name>.svc.<BASE_DOMAIN>`. The gateway holds only the `*.svc` key, and it runs in a separate `relay` container without the admin key or the control key.
-- **Dependencies.** zod 4 for our own code. chrono replaced by `time`. `rustls-pemfile` replaced. sqlx 0.9.1 fixes RUSTSEC-2026-0459. `cargo audit` reports nothing.
-- **OWASP Top 10 review and fixes.** Sign-in SSRF, `/API/` case bypass of CSRF and the enrolment gate, step-up bound to the device cookie, absolute session expiry, audit of security events, Noise connection limits, unique device names.
-- **Refactors.** One `tenantGuard` middleware. Clean layering: nothing below `routes/` imports from it. Transactional tenant creation. Schema split into `src/db/schema/*`. Single-flight dashboard actions and shared loaders. Coordinator `CoordinatorState::builder`.
-- **Comment pass.** Comments are short ASD-STE100 sentences, and only where the code cannot speak for itself. The rule is in CLAUDE.md under "Comments".
-- **Decisions recorded.** ADR-0037: keep separate PostgreSQL and SQLite stores. ADR-0033: federation deferred, its scaffolding modules are not dead code.
+- **Handle resolution against forged DNS (ADR-0042).** A DNS answer for a handle counts only when the Bluesky API or `.well-known` (both TLS) gives the same DID. New compose service `resolver` (Unbound, DNSSEC validation, recursion from the root) for handle TXT lookups. Sign-in uses the same resolver.
+- **Dependency advisories.** snow 0.10.3, serde_json 1.0.157, url 2.5.9. RUSTSEC-2026-0620 (curve25519-dalek AVX-512) is ignored in `coordinator/.cargo/audit.toml`: it needs a nightly build, and we use X25519 only.
+- **Relay and gateway stall fix (`cce8b1c`, deployed to the relay 2026-12-05).** Named services no longer stall under concurrent downloads: two-lane client queues in the relay, write and ping timeouts, Reno in the gateway.
+- **ADR-0041 (Proposed):** end-to-end HTTPS for named services, so the relay cannot read the traffic. Not built.
+- **Headscale mode removed (ADR-0040).** The Rust coordinator is the only control plane.
+- **Device admission (ADR-0039)** and **the dashboard in 8 pages.**
+- Earlier: gateway certificate scope (ADR-0038), OWASP fixes, refactors, comment pass, ADR-0037.
 
 ## Deploy (DigitalOcean)
 
@@ -41,6 +43,8 @@ After the first start: sign in yourself before you share the URL, then connect C
 - Next deploy (ADR-0040): drizzle migration `0045_remove_headscale_mode.sql` runs. It is destructive for unused data only: it drops the tables `device_locks` and `device_approvals`, drops the columns `tenants.port`, `api_key`, `container_id`, `embedded_derp_enabled`, `hibernate_after_days`, `last_activity_at`, `ip_allocation`, `plan_name` and `auth_keys.hs_username`, and removes `lock_devices` from stored role permissions. Tailnets, members and devices that exist are not affected.
 - Next deploy (ADR-0040): the service refuses to start without `COORDINATOR_URL` and `COORDINATOR_API_KEY` (`docker-compose.coordinator.yml` sets the URL and already requires the key). The `HEADSCALE_*` variables do nothing; remove them from `.env`. `HEADSCALE_NETWORK` is now `FEDERATION_RELAY_NETWORK` and matters only with federation on. API changes: no tenant start/stop, no `device-locks`, no `device-approvals`, no `PUT .../ip-config`, no hibernation setting.
 
+- Next deploy (ADR-0042): a new `resolver` container and `dns` network start. A handle that exists only in DNS, and that the Bluesky API does not know, no longer resolves for invitations; invite by DID.
+
 ## Not yet tested live
 
 - A real Bluesky sign-in in production.
@@ -48,23 +52,13 @@ After the first start: sign in yourself before you share the URL, then connect C
 
 ## Next steps
 
-1. Done 2026-11-21: `21534fc` runs on the Droplet. Both wildcard certificates came from Let's Encrypt through DigitalOcean DNS (the `*.svc` one at the second try: the first DNS lookup failed). A real macOS client reconnected by itself and uses the relay. Still open: the two sign-in and `svc` checks above.
-2. Done, not yet deployed: the relay container has a least-privilege database role (`relay-db-role` compose service, ADR-0038). The relay offers its gateway keys and the control process registers the node.
-3. Done 2026-11-21, not yet pushed or deployed (local `master` is ahead of `origin/master`):
-   - `deploy/deploy.sh`: one command for parity check, backup, build, migrations on a copy, start and verify. Its first real run is the next deploy.
-   - Sharing: device choice and fewer ports on accept; "Who can reach my devices".
-   - Boards: add a device from inside the add-service form; a public service for some roles only (migration 0040); a parent sees the public services of Open child tailnets (view only).
-   - MCP tools for services.
-   - Gateway: an ACL policy no longer blocks a published HTTPS service.
-   - Gateway direct paths (ADR-0029 phase 2): built, off unless `GATEWAY_UDP_LISTEN` is set. No real Tailscale client has confirmed it. It needs one UDP port open on the server.
-   - These were checked on a local stack (real coordinator and service, PostgreSQL, a browser), not with real devices.
-4. Resume federation when a second collective needs access (resume criteria in ADR-0033): gateway data plane, protocol version on CFP messages, replica-safe handshake state, traversal policy enforcement.
-5. Decided 2026-11-23: no public exposure of services (ADR-0031 is Declined). Nothing is reachable from the internet through the gateway.
-6. Done 2026-11-25, not yet committed, pushed or deployed:
-   - Dashboard: 8 pages with sections instead of 23 tabs. Services has an approval queue, and the originator can turn service approval off (`requireServiceApproval`).
-   - Sign-in on the device is the first method on Devices → Add a device. A phone client was confirmed against production by sign-in (no key).
-   - **Every new device waits for admission (ADR-0039).** A key or sign-in no longer gives access by itself: the owner admits that exact machine, and a tailnet can add a second approval by its approvers. Each member can turn the approval off for their own devices only; the second approval locks it on for all. A member, or the originator for any member, can invalidate all devices and keys of that member. Coordinator migrations 018 (PostgreSQL) / 015 (SQLite), drizzle migrations 0042 to 0044. The owner is told when a key registers a device, and a device that waits longer than one week (the originator can change the time) is removed. Checked on a local stack with stand-in devices; not with a real Tailscale client.
-7. Optional: the @atproto packages still bundle zod 3 (advisory flagged by `npm audit`); it clears when they release.
+1. **Deploy the coordinator and app** with `deploy/deploy.sh` (its first real run). This brings ADR-0039 (admission), ADR-0040 (drizzle migration `0045`, destructive for unused data only), the 8-page dashboard, ADR-0042 (`resolver`) and the relay database role. SSH to the Droplet needs a temporary firewall rule for this machine's IP.
+2. **Live checks after it:** a real Bluesky sign-in; admission with a real Tailscale client (a key-registered device waits on Overview); a named service at `<name>.svc.ts.mesotechnics.cloud`; an invitation by handle (ADR-0042 path).
+3. Decide ADR-0041 (end-to-end HTTPS for named services).
+4. Gateway direct paths (ADR-0029 phase 2): built, off unless `GATEWAY_UDP_LISTEN` is set. No real client has confirmed it. It needs one UDP port open.
+5. Resume federation when a second collective needs access (resume criteria in ADR-0033).
+6. Waiting on upstream: `crypto_box` on curve25519-dalek 5 (then drop the audit ignore); the @atproto packages still bundle zod 3.
+7. Decided: no public exposure of services (ADR-0031 Declined).
 
 ## Working notes
 
