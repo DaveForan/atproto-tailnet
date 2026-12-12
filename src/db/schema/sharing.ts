@@ -10,6 +10,7 @@ import {
   boolean,
   jsonb,
   uniqueIndex,
+  check,
   index,
 } from "drizzle-orm/pg-core";
 import { tenants, users } from "./tenancy.js";
@@ -46,6 +47,8 @@ export const servicePosts = pgTable(
     port: integer("port").notNull(),
     /** Served by the gateway as `https://<name>.<BASE_DOMAIN>` (ADR-0030). */
     web: boolean("web").notNull().default(false),
+    /** Where TLS ends for a web service: the gateway, or the member's device (ADR-0041). */
+    tlsMode: text("tls_mode").notNull().$type<"gateway" | "device">().default("gateway"),
     /** Roles whose members may connect to a public post. Empty means every member. */
     allowedRoleIds: jsonb("allowed_role_ids").notNull().$type<string[]>().default([]),
     status: text("status").notNull().$type<"pending" | "approved" | "rejected" | "removed">().default("pending"),
@@ -65,6 +68,7 @@ export const servicePosts = pgTable(
     uniqueIndex("service_posts_public_name_idx")
       .on(t.tenantId, t.name)
       .where(sql`${t.board} = 'public' AND ${t.status} <> 'removed' AND ${t.name} IS NOT NULL`),
+    check("service_posts_tls_mode_check", sql`${t.tlsMode} IN ('gateway', 'device')`),
   ],
 );
 

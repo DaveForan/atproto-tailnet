@@ -1,6 +1,6 @@
 # ADR-0041: End-to-end HTTPS for named services
 
-**Status:** Proposed
+**Status:** Accepted (phase 1 built 2026-12-11)
 **Date:** 2026-12-04
 **Priority:** P2
 **Depends On:** ADR-0028 (coordinator DNS), ADR-0030 (named services), ADR-0036 (device visibility), ADR-0038 (gateway certificate)
@@ -239,6 +239,18 @@ This ADR decides phase 1.
    the coordinator cannot add a node or enter the WireGuard path. This closes
    the "reach the port" item above. It is a larger project and it does not
    replace TLS for browser features. Out of scope.
+
+## Implementation notes (phase 1)
+
+- Coordinator: `DnsRecord.private`, `DnsRecord::served_by_gateway`, `dns_view`
+  (private domain), `service_rules` (owner rule, also without a gateway),
+  `COORD_PRIVATE_SERVICE_DOMAIN`, `/health` field `private_service_domain`.
+- A private record must have a port and an owner, and no device list. The
+  coordinator refuses any other private record. Without an owner the name
+  would be open to every device.
+- The coordinator stores `private` only when it is true. Records of gateway
+  services do not change.
+- No real client has confirmed the names yet. The open questions below stay.
 
 ## Open questions
 

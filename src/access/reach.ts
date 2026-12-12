@@ -5,7 +5,7 @@
  */
 
 import type { AccessPortSpec } from "../db/schema.js";
-import { servedByGateway, shareIsLive, type CompileInput } from "./compiler.js";
+import { servedByGateway, servedOnDevice, shareIsLive, type CompileInput } from "./compiler.js";
 
 /** One reason why devices of another member reach the device. */
 export interface ReachEntry {
@@ -33,6 +33,7 @@ function moved(owners: ReadonlyMap<string, string> | undefined, nodeId: string, 
 /**
  * The entries that open `nodeId` in "member" mode. It must agree with `compileAccess`:
  * the test `reach agrees with the compiled rules` compares the two. Entries with `gateway` have no rule.
+ * A device-mode web service has no entry: only its author's devices reach it (ADR-0041).
  */
 export function deviceReach(input: ReachInput, nodeId: string): ReachEntry[] {
   const now = input.now ?? new Date();
@@ -41,7 +42,7 @@ export function deviceReach(input: ReachInput, nodeId: string): ReachEntry[] {
 
   for (const post of input.posts) {
     if (post.nodeId !== nodeId || post.board !== "public" || post.status !== "approved") continue;
-    if (moved(owners, post.nodeId, post.authorId)) continue;
+    if (moved(owners, post.nodeId, post.authorId) || servedOnDevice(post)) continue;
     const byUser = new Map<string, string[]>();
     for (const c of input.connections) {
       if (c.postId !== post.id || c.nodeId === nodeId || c.userId === undefined) continue;

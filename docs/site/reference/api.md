@@ -103,6 +103,31 @@ Join request limits:
 | `GET` | `/api/tenants/:id/auth-keys` | *any member* | List auth keys. `manage_devices` sees all keys, others see their own keys |
 | `DELETE` | `/api/tenants/:id/auth-keys/:keyId` | `manage_devices` or key owner | Revoke auth key |
 
+### Service posts (boards)
+
+| Method | Path | Permission | Description |
+|--------|------|-----------|-------------|
+| `GET` | `/api/tenants/:id/boards/public` | *any member* | Approved public posts. Each has `web`, `tlsMode` and, for a viewer who can open it, `url` |
+| `GET` | `/api/tenants/:id/boards/mine` | *any member* | The caller's posts on both boards, with `tlsMode` and `url`. Also `httpsServices`, `serviceDomain` and `privateServiceDomain` (null when the instance does not offer device mode) |
+| `POST` | `/api/tenants/:id/boards/posts` | *any member*; `create_posts` for the public board | Body `{board, title, nodeId, port, proto?, name?, description?, web?, tlsMode?, roleIds?}` |
+| `PATCH` | `/api/tenants/:id/boards/posts/:postId` | the author | The same fields, all optional, without `board` |
+| `DELETE` | `/api/tenants/:id/boards/posts/:postId` | the author, or `manage_board` for a public post | Remove the post |
+
+`web: true` gives the post an HTTPS address. `tlsMode` selects where TLS ends: `gateway` (default) or `device`. See the [device mode guide](../guides/device-https).
+
+- Gateway mode: `url` is `https://<name>.<serviceDomain>`.
+- Device mode: `url` is `https://<name>.<privateServiceDomain>:<port>`. There is no port when the port is 443.
+
+Device mode answers 400 in these cases:
+
+| `code` | Cause |
+|--------|-------|
+| `device_mode_needs_web` | `tlsMode: "device"` on a post that has no `web: true` (also when a change sets `web` to false) |
+| `device_mode_private_only` | The post is on the public board, or a change names `board: "public"` |
+| `device_mode_unavailable` | The coordinator reports no private service domain |
+
+A change of `tlsMode` is written to the audit log (`tenant_settings_updated`, operation `service_post_tls_mode_changed`, with `from` and `to`).
+
 ### Notifications
 
 | Method | Path | Permission | Description |

@@ -2,18 +2,17 @@ import { Card } from "../../components/Card";
 import { Badge } from "../../components/Badge";
 import { EmptyState } from "../../components/EmptyState";
 import type { MyPost } from "../../services/boards";
+import { safeUrl } from "../../lib/utils";
 import { PostRoles } from "./RolePicker";
 
 export function PrivateBoardCard({
   posts,
   baseDomain,
-  serviceDomain,
   onRemove,
   busy = false,
 }: {
   posts: MyPost[];
   baseDomain: string;
-  serviceDomain: string | null;
   onRemove: (postId: string) => void;
   busy?: boolean;
 }) {
@@ -29,15 +28,19 @@ export function PrivateBoardCard({
               <div className="post-head">
                 <h4>{p.title}</h4>
                 <span className="mono text-sm">{p.proto} {p.port}</span>
+                {p.web && <Badge variant="role">{p.tlsMode === "device" ? "TLS on the device" : "TLS at the gateway"}</Badge>}
               </div>
               <p className="post-address">
-                {p.web && serviceDomain ? (
-                  <a className="mono" href={`https://${p.name}.${serviceDomain}`} target="_blank" rel="noreferrer">https://{p.name}.{serviceDomain}</a>
+                {safeUrl(p.url) ? (
+                  <a className="mono" href={safeUrl(p.url)} target="_blank" rel="noreferrer">{p.url}</a>
                 ) : (
                   <span className="mono">{p.name}.{baseDomain}</span>
                 )}
                 {p.device?.address && <span className="text-dim"> · {p.device.address}:{p.port} on {p.device.name}</span>}
               </p>
+              {p.web && p.tlsMode === "device" && (
+                <p className="help-text">The coordinator cannot read this traffic. The device needs a certificate from your own CA, and you renew it.</p>
+              )}
               <button type="button" className="btn-sm btn-ghost" disabled={busy} onClick={() => onRemove(p.id)}>
                 Remove
               </button>

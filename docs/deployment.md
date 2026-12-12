@@ -417,6 +417,8 @@ files in each directory document the requirements of the strategy.
 | A | `*.ts.yourdomain.com` | `<server IP>` |
 | A (optional) | `*.svc.ts.yourdomain.com` | `<server IP>` |
 
+A service in device mode (ADR-0041) has the name `<name>.<PRIVATE_SERVICE_DOMAIN>`. The default is `svc.internal`. The value must end in `.internal` or `.home.arpa`: no public certificate authority issues for these, so the operator cannot get a certificate for such a name.
+
 HTTPS service names (ADR-0038) are `<name>.<SERVICE_DOMAIN>`. The default is
 `svc.<BASE_DOMAIN>`. Caddy obtains a separate DNS-01 wildcard for
 `*.<SERVICE_DOMAIN>`, and only that certificate goes to the gateway. Devices

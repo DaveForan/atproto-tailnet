@@ -171,6 +171,28 @@ describe("compileDns", () => {
     expect(record({ proto: "tcp", port: 3000 })).not.toHaveProperty("port");
   });
 
+  it("a device-mode web service is a private record with the port of the application", () => {
+    const device = { web: true, proto: "tcp", port: 8443, tlsMode: "device" };
+    expect(compileDns(input({ posts: [named(device)] })).records).toEqual([
+      { name: "notes", node: 10, owner: "u-alice", port: 8443, private: true },
+    ]);
+  });
+
+  it("only a device-mode web service has the member `private`: an older coordinator refuses unknown members", () => {
+    const record = (post: Record<string, unknown>) => compileDns(input({ posts: [named(post)] })).records[0];
+    expect(record({ web: true, proto: "tcp", port: 3000, tlsMode: "gateway" })).not.toHaveProperty("private");
+    expect(record({ web: true, proto: "tcp", port: 3000 })).not.toHaveProperty("private");
+    expect(record({ proto: "tcp", port: 3000 })).not.toHaveProperty("private");
+    // The mode has meaning only for a web service
+    expect(record({ web: false, proto: "tcp", port: 3000, tlsMode: "device" })).toEqual({ name: "notes", node: 10, owner: "u-alice" });
+    expect(record({ web: true, proto: "udp", port: 3000, tlsMode: "device" })).toEqual({ name: "notes", node: 10, owner: "u-alice" });
+  });
+
+  it("a device-mode web service on the public board gets no record", () => {
+    const device = named({ board: "public", web: true, proto: "tcp", port: 8443, tlsMode: "device" });
+    expect(compileDns(input({ posts: [device], connections: [{ postId: "p1", nodeId: "20" }] })).records).toEqual([]);
+  });
+
   it.each([
     ["a pending public service", named({ board: "public", status: "pending" })],
     ["a rejected public service", named({ board: "public", status: "rejected" })],
@@ -295,6 +317,9 @@ describe("deviceReach", () => {
       post({ id: "p2", authorId: "u-alice", status: "pending", port: 4000 }),
       post({ id: "p3", authorId: "u-alice", board: "private", port: 5000 }),
       post({ id: "p4", authorId: "u-alice", nodeId: "11", proto: "udp", port: 53 }),
+      // Device mode: the coordinator adds the one rule, so the compiler and reach both have nothing
+      post({ id: "p5", authorId: "u-alice", board: "private", name: "pilot", web: true, tlsMode: "device", port: 7000 }),
+      post({ id: "p6", authorId: "u-alice", nodeId: "11", name: "wrong", web: true, tlsMode: "device", port: 7001 }),
     ],
     connections: [
       { postId: "p1", nodeId: "20", userId: "u-bob" },
@@ -304,6 +329,7 @@ describe("deviceReach", () => {
       { postId: "p1", nodeId: "31", userId: "u-carol" },
       { postId: "p2", nodeId: "20", userId: "u-bob" },
       { postId: "p4", nodeId: "30", userId: "u-carol" },
+      { postId: "p6", nodeId: "20", userId: "u-bob" },
     ],
     shares: [
       share({ id: "s1", ownerId: "u-alice" }),
@@ -381,6 +407,28 @@ describe("posts for some roles", () => {
       { src_nodes: [20], dst_node: 10, ports: [{ proto: "tcp", first: 3000, last: 3000 }] },
       { src_nodes: [30], dst_node: 10, ports: [{ proto: "tcp", first: 4000, last: 4000 }] },
     ]);
+  });
+});
+
+describe("device-mode web services (ADR-0041)", () => {
+  const device = post({ id: "p1", authorId: "u-alice", board: "private", name: "pilot", web: true, tlsMode: "device", port: 7000 });
+  const connections = [{ postId: "p1", nodeId: "20", userId: "u-bob" }];
+
+  it("add no rule: the coordinator opens the port to the author's devices", () => {
+    expect(compileAccess(base({ posts: [device] })).rules).toEqual([]);
+    expect(compileAccess(base({ mode: "open", posts: [device], openOwners: ["u-alice"] })).rules).toEqual([]);
+  });
+
+  it("are not served by the gateway and have no reach entry", () => {
+    expect(deviceReach(base({ posts: [device] }), "10")).toEqual([]);
+  });
+
+  it("on the public board open nothing to connected devices", () => {
+    const wrong = { ...device, board: "public" };
+    expect(compileAccess(base({ posts: [wrong], connections })).rules).toEqual([]);
+    expect(deviceReach(base({ posts: [wrong], connections }), "10")).toEqual([]);
+    // The same post in gateway mode is listed, through the gateway
+    expect(deviceReach(base({ posts: [{ ...wrong, tlsMode: "gateway" }], connections }), "10")).toMatchObject([{ gateway: true }]);
   });
 });
 

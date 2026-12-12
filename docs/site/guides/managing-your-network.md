@@ -45,6 +45,8 @@ A person who is not allowed to see the service gets the same answer as for a nam
 
 If you do not see the option, the instance does not run the gateway.
 
+The gateway reads each request, so the server of the instance can read this traffic. For a service on your private board you can end TLS on your own device instead. The server then cannot read the traffic, but you supply the certificate and the application gets no identity headers. See [HTTPS that ends on your device](device-https).
+
 ### Lock sign-in to your devices
 
 You can limit sign-in to devices that you trust. Open the **Account** page.

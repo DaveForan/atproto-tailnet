@@ -14,7 +14,7 @@ Recent work, newest first:
 - **Handle resolution against forged DNS (ADR-0042).** A DNS answer for a handle counts only when the Bluesky API or `.well-known` (both TLS) gives the same DID. New compose service `resolver` (Unbound, DNSSEC validation, recursion from the root) for handle TXT lookups. Sign-in uses the same resolver.
 - **Dependency advisories.** snow 0.10.3, serde_json 1.0.157, url 2.5.9. RUSTSEC-2026-0620 (curve25519-dalek AVX-512) is ignored in `coordinator/.cargo/audit.toml`: it needs a nightly build, and we use X25519 only.
 - **Relay and gateway stall fix (`cce8b1c`, deployed to the relay 2026-12-05).** Named services no longer stall under concurrent downloads: two-lane client queues in the relay, write and ping timeouts, Reno in the gateway.
-- **ADR-0041 (Proposed):** end-to-end HTTPS for named services, so the relay cannot read the traffic. Not built.
+- **End-to-end HTTPS for named services (ADR-0041, phase 1).** A web service on the private board can use the `device` mode: TLS ends on the member's device with a certificate from the member's own CA (`scripts/service-ca`), the name is `<name>.svc.internal`, and the relay carries ciphertext only. Not tested with a real client.
 - **Headscale mode removed (ADR-0040).** The Rust coordinator is the only control plane.
 - **Device admission (ADR-0039)** and **the dashboard in 8 pages.**
 - Earlier: gateway certificate scope (ADR-0038), OWASP fixes, refactors, comment pass, ADR-0037.
@@ -56,7 +56,7 @@ After the first start: sign in yourself before you share the URL, then connect C
 
 1. **Deploy the coordinator and app** with `deploy/deploy.sh` (its first real run). This brings ADR-0039 (admission), ADR-0040 (drizzle migration `0045`, destructive for unused data only), the 8-page dashboard, ADR-0042 (`resolver`), ADR-0043 (red-team fixes, migrations `0046` and `0047`) and the relay database role. SSH to the Droplet needs a temporary firewall rule for this machine's IP.
 2. **Live checks after it:** a real Bluesky sign-in; admission with a real Tailscale client (a key-registered device waits on Overview); a named service at `<name>.svc.ts.mesotechnics.cloud`; an invitation by handle (ADR-0042 path); a `web: true` service refuses a direct connection from a peer and shows `X-Tailnet-User-Did` (ADR-0043).
-3. Decide ADR-0041 (end-to-end HTTPS for named services).
+3. ADR-0041 after the deploy: test a `device` mode service with real clients (macOS, Android, the userspace Linux client), then move `local-pilot` to it. Deploy the coordinator before the app, and do not roll the coordinator back while a device-mode service exists.
 4. Gateway direct paths (ADR-0029 phase 2): built, off unless `GATEWAY_UDP_LISTEN` is set. No real client has confirmed it. It needs one UDP port open.
 5. Resume federation when a second collective needs access (resume criteria in ADR-0033).
 6. Waiting on upstream: `crypto_box` on curve25519-dalek 5 (then drop the audit ignore); the @atproto packages still bundle zod 3.

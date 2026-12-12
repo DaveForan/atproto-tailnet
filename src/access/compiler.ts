@@ -40,6 +40,7 @@ export interface CompileInput {
     authorId?: string;
     name?: string | null;
     web?: boolean;
+    tlsMode?: string | null;
   }>;
   connections: Array<{ postId: string; nodeId: string; userId?: string }>;
   shares: Array<{
@@ -157,9 +158,20 @@ function nodeNumber(id: string): number | null {
   return /^[1-9]\d{0,15}$/.test(id) ? Number(id) : null;
 }
 
-/** True for a post that the gateway serves over HTTPS (ADR-0030). */
-export function servedByGateway(post: { web?: boolean; proto?: string; port?: number; name?: string | null }): boolean {
+type WebPost = { web?: boolean; proto?: string; port?: number; name?: string | null; tlsMode?: string | null };
+
+function isWebService(post: WebPost): boolean {
   return Boolean(post.web && post.proto === "tcp" && post.port && post.name);
+}
+
+/** True for a web service whose TLS ends on the member's device (ADR-0041). The gateway is not in its path. */
+export function servedOnDevice(post: WebPost): boolean {
+  return isWebService(post) && post.tlsMode === "device";
+}
+
+/** True for a post that the gateway serves over HTTPS (ADR-0030). */
+export function servedByGateway(post: WebPost): boolean {
+  return isWebService(post) && !servedOnDevice(post);
 }
 
 /**
@@ -173,6 +185,9 @@ export function servedByGateway(post: { web?: boolean; proto?: string; port?: nu
  *   expired.
  * - Private-board posts add nothing: a member's own devices already reach
  *   each other.
+ * - A device-mode web service adds nothing. The coordinator adds its one rule
+ *   (the author's devices reach the port) from the DNS record. It is for the
+ *   private board only, so a public one opens nothing.
  * - "open" mode adds the tailnet's policy between the devices of the members
  *   in `openOwners` only. The rules are the same in both modes, because every
  *   other member's devices stay as in "member" mode.
@@ -193,7 +208,7 @@ export function compileAccess(input: CompileInput): CoordinatorAccess {
   }
   for (const post of input.posts) {
     if (post.board !== "public" || post.status !== "approved") continue;
-    if (servedByGateway(post)) continue;
+    if (servedByGateway(post) || servedOnDevice(post)) continue;
     if (ownerMoved(owners, post.nodeId, post.authorId)) continue;
     const dst = nodeNumber(post.nodeId);
     const sources = (byPost.get(post.id) ?? []).filter((n) => n !== dst).sort((a, b) => a - b);
@@ -241,8 +256,10 @@ export interface CoordinatorDnsRecord {
   node: number;
   owner?: string;
   nodes?: number[];
-  /** Set for a web service: the gateway serves the name over HTTPS and passes requests to this port. */
+  /** Set for a web service: the port of the application. The gateway serves the name over HTTPS, unless `private` is set. */
   port?: number;
+  /** Device mode (ADR-0041): the name is under the private service domain and resolves to the device. Absent otherwise: an older coordinator refuses unknown members. */
+  private?: true;
 }
 
 export interface CoordinatorDns {
@@ -266,6 +283,7 @@ export interface DnsInput {
     proto?: string;
     port?: number;
     web?: boolean;
+    tlsMode?: string | null;
   }>;
   connections: Array<{ postId: string; nodeId: string; userId?: string }>;
   /** As in `CompileInput`: names on a device that changed owner are dropped. */
@@ -279,6 +297,8 @@ export interface DnsInput {
  *   devices connected to it.
  * - A name equal to the tailnet's own label is skipped: it would shadow the
  *   namespace of device names.
+ * - A device-mode web service gets `private: true` on the private board, and
+ *   no record on the public board (ADR-0041, phase 1).
  */
 export function compileDns(input: DnsInput): CoordinatorDns {
   const records: CoordinatorDnsRecord[] = [];
@@ -287,8 +307,10 @@ export function compileDns(input: DnsInput): CoordinatorDns {
     const node = nodeNumber(post.nodeId);
     if (node === null) continue;
     if (ownerMoved(input.nodeOwners, post.nodeId, post.authorId)) continue;
-    // A web service is reached through the gateway on its HTTPS name
-    const web = servedByGateway(post) ? { port: post.port } : {};
+    const onDevice = servedOnDevice(post);
+    if (onDevice && post.board !== "private") continue;
+    // A web service is reached on its HTTPS name: through the gateway, or on the device itself
+    const web = onDevice ? { port: post.port, private: true as const } : servedByGateway(post) ? { port: post.port } : {};
     if (post.board === "private" && post.status !== "removed" && post.status !== "rejected") {
       records.push({ name: post.name, node, owner: post.authorId, ...web });
     } else if (post.board === "public" && post.status === "approved") {

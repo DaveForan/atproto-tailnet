@@ -253,7 +253,8 @@ export const TOOL_DEFS: ToolDef[] = [
     title: "List services",
     description:
       "List the services of a tailnet that the caller can see: the public board, the caller's own posts on both boards " +
-      "(with status and connected members), and the public services of sub-collectives (read only).",
+      "(with status and connected members), and the public services of sub-collectives (read only). " +
+      "A web service has tlsMode (gateway or device) and url, the full https address; a device-mode url has the port unless it is 443.",
     shape: { tailnet_id: tailnetId },
     annotations: READ,
     run: async (api, a) => ({
@@ -270,6 +271,9 @@ export const TOOL_DEFS: ToolDef[] = [
       "board \"private\": for the caller's own devices, needs a name. board \"public\": offered to members, who connect chosen devices; " +
       "it may need approval by the tailnet first. web: serve it at an https address inside the tailnet (needs a name and TCP; " +
       "the application must listen on the tailnet address of the device, not only on localhost). " +
+      "tls_mode \"device\" (private board, needs web): TLS ends on the member's device, so the coordinator cannot read the traffic. " +
+      "The member must supply a certificate from their own CA (scripts/service-ca) and install that CA on each viewing device; " +
+      "the application gets no X-Tailnet-* headers, and the address is https://<name>.<private service domain>:<port>. " +
       "role_ids: only members with these roles may connect (public board).",
     shape: {
       tailnet_id: tailnetId,
@@ -281,6 +285,7 @@ export const TOOL_DEFS: ToolDef[] = [
       description: z.string().max(1000).optional(),
       proto: z.enum(["tcp", "udp"]).optional().describe("Default tcp"),
       web: z.boolean().optional().describe("Give it an https web address"),
+      tls_mode: z.enum(["gateway", "device"]).optional().describe("Where TLS ends for a web address. Default gateway"),
       role_ids: z.array(uuidArg()).max(20).optional().describe("Role ids from list_roles; public board only"),
     },
     annotations: WRITE,
@@ -291,7 +296,7 @@ export const TOOL_DEFS: ToolDef[] = [
         nodeId: seg(a.device_id, "id", "device_id"),
         port: a.port,
       };
-      for (const [from, to] of [["name", "name"], ["description", "description"], ["proto", "proto"], ["web", "web"], ["role_ids", "roleIds"]] as const) {
+      for (const [from, to] of [["name", "name"], ["description", "description"], ["proto", "proto"], ["web", "web"], ["tls_mode", "tlsMode"], ["role_ids", "roleIds"]] as const) {
         if (a[from] !== undefined) body[to] = a[from];
       }
       return api.call("POST", `${t(a)}/boards/posts`, body);

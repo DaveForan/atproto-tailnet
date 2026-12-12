@@ -1,0 +1,145 @@
+#!/usr/bin/env bash
+# Certificate authority for device-mode HTTPS services (ADR-0041).
+# The CA key stays on this device. Needs only bash and openssl.
+set -euo pipefail
+umask 077
+
+MAX_DAYS=397
+CA_DAYS=3650
+
+usage() {
+  cat >&2 <<'EOF'
+Usage:
+  service-ca init [--domain svc.internal] [--dir ~/.config/tailnet-service-ca]
+  service-ca issue <name> [--domain <domain>] [--dir <dir>] [--days N]
+
+init   Creates the CA key and the CA certificate. The certificate permits only
+       names under the domain. It never replaces a CA that exists.
+issue  Creates a key and a certificate for <name>.<domain> (397 days at most).
+       It replaces an earlier key and certificate of the same name.
+EOF
+  exit 2
+}
+
+die() {
+  echo "service-ca: $*" >&2
+  exit 1
+}
+
+command -v openssl >/dev/null 2>&1 || die "openssl is not installed"
+
+[ $# -ge 1 ] || usage
+cmd=$1
+shift
+
+name=""
+domain=""
+dir="${HOME}/.config/tailnet-service-ca"
+days=$MAX_DAYS
+
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --domain) [ $# -ge 2 ] || usage; domain=$2; shift 2 ;;
+    --dir) [ $# -ge 2 ] || usage; dir=$2; shift 2 ;;
+    --days) [ $# -ge 2 ] || usage; days=$2; shift 2 ;;
+    -h|--help) usage ;;
+    -*) die "unknown option: $1" ;;
+    *)
+      [ "$cmd" = "issue" ] && [ -z "$name" ] || usage
+      name=$1
+      shift
+      ;;
+  esac
+done
+
+label='[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?'
+
+check_domain() {
+  # Only private-use suffixes: no public certificate authority issues for them
+  printf '%s' "$1" | grep -Eq "^(${label}\.)*(internal|home\.arpa)$" && [ "${#1}" -le 200 ] && [ "$1" != "internal" ] && [ "$1" != "home.arpa" ] ||
+    die "the domain must be lowercase DNS labels that end in .internal or .home.arpa: $1"
+}
+
+ca_key="$dir/ca.key"
+ca_crt="$dir/ca.crt"
+domain_file="$dir/domain"
+
+case "$cmd" in
+  init)
+    domain=${domain:-svc.internal}
+    check_domain "$domain"
+    if [ -e "$ca_key" ] || [ -e "$ca_crt" ]; then
+      die "a CA exists in $dir. Remove it yourself if you want a new one; each device must then get the new CA certificate"
+    fi
+    mkdir -p "$dir"
+    chmod 700 "$dir"
+    conf=$(mktemp "$dir/.ca.XXXXXX")
+    trap 'rm -f "$conf"' EXIT
+    cat >"$conf" <<EOF
+[req]
+distinguished_name = dn
+x509_extensions = ca
+prompt = no
+[dn]
+CN = Tailnet service CA ($domain)
+[ca]
+basicConstraints = critical, CA:TRUE, pathlen:0
+keyUsage = critical, keyCertSign, cRLSign
+subjectKeyIdentifier = hash
+nameConstraints = critical, permitted;DNS:$domain
+EOF
+    openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-256 -out "$ca_key" 2>/dev/null
+    chmod 600 "$ca_key"
+    openssl req -new -x509 -sha256 -key "$ca_key" -days "$CA_DAYS" -config "$conf" -out "$ca_crt"
+    chmod 644 "$ca_crt"
+    printf '%s\n' "$domain" >"$domain_file"
+    echo "CA certificate: $ca_crt"
+    echo "CA key (keep it on this device): $ca_key"
+    echo "Permitted names: *.$domain"
+    openssl x509 -in "$ca_crt" -noout -fingerprint -sha256
+    openssl x509 -in "$ca_crt" -noout -enddate | sed 's/^notAfter=/CA expires: /'
+    ;;
+
+  issue)
+    [ -n "$name" ] || usage
+    printf '%s' "$name" | grep -Eq "^${label}$" || die "the name must be one DNS label (lowercase letters, digits, hyphens): $name"
+    [ -r "$ca_key" ] && [ -r "$ca_crt" ] || die "no CA in $dir. Run: service-ca init"
+    ca_domain=$(cat "$domain_file" 2>/dev/null || true)
+    domain=${domain:-${ca_domain:-svc.internal}}
+    check_domain "$domain"
+    if [ -n "$ca_domain" ] && [ "$domain" != "$ca_domain" ]; then
+      die "this CA permits only names under $ca_domain"
+    fi
+    printf '%s' "$days" | grep -Eq '^[1-9][0-9]{0,2}$' && [ "$days" -le "$MAX_DAYS" ] || die "--days must be a number from 1 to $MAX_DAYS"
+
+    host="$name.$domain"
+    key="$dir/$host.key"
+    crt="$dir/$host.crt"
+    work=$(mktemp -d "$dir/.issue.XXXXXX")
+    trap 'rm -rf "$work"' EXIT
+    cat >"$work/ext" <<EOF
+basicConstraints = critical, CA:FALSE
+keyUsage = critical, digitalSignature
+extendedKeyUsage = serverAuth
+subjectAltName = DNS:$host
+subjectKeyIdentifier = hash
+authorityKeyIdentifier = keyid
+EOF
+    openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-256 -out "$work/key" 2>/dev/null
+    openssl req -new -sha256 -key "$work/key" -subj "/CN=$host" -out "$work/csr"
+    serial=$(openssl rand -hex 16)
+    openssl x509 -req -sha256 -in "$work/csr" -CA "$ca_crt" -CAkey "$ca_key" -set_serial "0x$serial" \
+      -days "$days" -extfile "$work/ext" -out "$work/crt" 2>/dev/null
+    openssl verify -CAfile "$ca_crt" "$work/crt" >/dev/null || die "the new certificate does not verify against the CA"
+    chmod 600 "$work/key"
+    chmod 644 "$work/crt"
+    mv -f "$work/key" "$key"
+    mv -f "$work/crt" "$crt"
+    echo "Certificate: $crt"
+    echo "Key: $key"
+    echo "Name: $host"
+    openssl x509 -in "$crt" -noout -enddate | sed 's/^notAfter=/Expires: /'
+    ;;
+
+  *) usage ;;
+esac

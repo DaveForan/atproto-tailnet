@@ -358,9 +358,11 @@ federationMessagesRouter.post(
     const pending = pendingHandshakes.get(commit.challengeNonce);
     // The nonce is single-use, and only the collective that sent the HELLO
     // (and so received this challenge) may answer it.
+    // The COMMIT must name the DID that received the HELLO: its signature covers that DID.
     if (
       !pending ||
       pending.localTenantId !== recipient.tenantId ||
+      pending.state.localDid !== recipient.did ||
       pending.state.remoteDid !== commit.collectiveDid
     ) {
       res.status(404).json({ error: "No pending handshake for this nonce" });

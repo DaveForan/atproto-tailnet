@@ -50,6 +50,7 @@ Any state can move to **Deferred** (still on the roadmap; work is paused). A Pro
 | 0025 | Instance operators and MCP access | 2026-11-19 | — | 0003, 0005, 0023 |
 | 0037 | Keep separate PostgreSQL and SQLite store implementations | 2026-11-20 | — | 0023, 0034 |
 | 0038 | Scope of the gateway certificate | 2026-11-20 | — | 0029, 0030, 0034 |
+| 0041 | End-to-end HTTPS for named services | 2026-12-04 | — | 0028, 0030, 0036, 0038 |
 | 0042 | Handle resolution against forged DNS | 2026-12-11 | — | 0003, 0025 |
 | 0043 | Red-team review of trust boundaries | 2026-12-11 | — | 0029, 0030, 0035, 0039, 0042 |
 | 0039 | Every new device waits for admission | 2026-11-25 | — | 0023, 0032, 0035 |
@@ -64,7 +65,6 @@ Any state can move to **Deferred** (still on the roadmap; work is paused). A Pro
 | 0029 | Bespoke gateway node (`coord-gateway`) | 2026-11-19 | — | 0023, 0027 |
 | 0030 | Named tailnet services | 2026-11-19 | — | 0026, 0028, 0029 |
 | 0034 | High availability, replicas, and Kubernetes | 2026-11-20 | — | 0023, 0026, 0027 |
-| 0041 | End-to-end HTTPS for named services | 2026-12-04 | — | 0028, 0030, 0036, 0038 |
 
 ### Deferred
 

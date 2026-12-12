@@ -5,7 +5,7 @@ const h = vi.hoisted(() => ({ probe: vi.fn() }));
 vi.mock("../config.js", () => ({ config: { coordinatorUrl: "http://coord", coordinatorApiKey: "k" } }));
 vi.mock("../orchestrator/coordinator-api.js", () => ({ CoordinatorApiClient: class { probeHealth = h.probe; } }));
 
-import { httpsServiceDomain, httpsServicesAvailable, resetHttpsServicesCache } from "../orchestrator/gateway.js";
+import { httpsServiceDomain, httpsServicesAvailable, privateServiceDomain, resetHttpsServicesCache } from "../orchestrator/gateway.js";
 
 beforeEach(() => {
   vi.clearAllMocks();
@@ -40,5 +40,18 @@ describe("httpsServicesAvailable", () => {
     h.probe.mockResolvedValue({ bootId: "b", gateway: true, serviceDomain: null });
     expect(await httpsServicesAvailable(1_000)).toBe(false);
     expect(await httpsServiceDomain(1_000)).toBeNull();
+  });
+
+  it("offers device mode only with the coordinator's private service domain; it needs no gateway", async () => {
+    h.probe.mockResolvedValue({ bootId: "b", gateway: false, serviceDomain: null, privateServiceDomain: "svc.internal" });
+    expect(await privateServiceDomain(1_000)).toBe("svc.internal");
+    expect(await httpsServicesAvailable(1_000)).toBe(false);
+    resetHttpsServicesCache();
+    // A coordinator without the change does not report the domain
+    h.probe.mockResolvedValue({ bootId: "b", gateway: true, serviceDomain: "svc.ts.example.com" });
+    expect(await privateServiceDomain(1_000)).toBeNull();
+    resetHttpsServicesCache();
+    h.probe.mockResolvedValue(null);
+    expect(await privateServiceDomain(1_000)).toBeNull();
   });
 });

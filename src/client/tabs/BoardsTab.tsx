@@ -8,7 +8,7 @@ import { EmptyState } from "../components/EmptyState";
 import { Loading } from "../components/Loading";
 import { LoadError } from "../components/LoadError";
 import { SubNav, useSections } from "../components/SubNav";
-import { boardsService, type ChildBoard, type MyDevice, type MyPost, type PublicPost } from "../services/boards";
+import { boardsService, type ChildBoard, type MyDevice, type MyPosts, type PublicPost } from "../services/boards";
 import { PublicPostCard } from "./boards/PublicPostCard";
 import { MyPublicServicesCard, PrivateBoardCard } from "./boards/MyServicesCards";
 import { NewServiceForm } from "./boards/NewServiceForm";
@@ -19,7 +19,7 @@ import { PendingPostsCard } from "./boards/PendingPostsCard";
 interface BoardsData {
   devices: { devices: MyDevice[] };
   publicBoard: { posts: PublicPost[] };
-  mine: { baseDomain: string; httpsServices: boolean; serviceDomain: string | null; gatewayAddress?: string | null; posts: MyPost[] };
+  mine: MyPosts;
   mode: { mode: "open" | "member"; canEdit: boolean };
   board: { text: string; canEdit: boolean; address: string };
   children: { tailnets: ChildBoard[] };
@@ -73,7 +73,7 @@ export function BoardsTab() {
 
         {open?.id === "mine" ? (
           <>
-            <PrivateBoardCard posts={mine("private")} baseDomain={data.mine.baseDomain} serviceDomain={data.mine.serviceDomain} onRemove={remove} busy={busy} />
+            <PrivateBoardCard posts={mine("private")} baseDomain={data.mine.baseDomain} onRemove={remove} busy={busy} />
             <MyPublicServicesCard
               onChanged={changed}
               posts={mine("public")}
@@ -89,7 +89,7 @@ export function BoardsTab() {
                     ? "A private service is for your own devices. A public service shows on the board after an approver accepts it."
                     : "A private service is for your own devices. A public service shows on the board immediately."}
               </p>
-              <NewServiceForm devices={data.devices.devices} baseDomain={data.mine.baseDomain} serviceDomain={data.mine.serviceDomain} gatewayAddress={data.mine.gatewayAddress ?? null} httpsServices={data.mine.httpsServices} onCreated={changed} onDeviceAdded={() => { void reload(); }} />
+              <NewServiceForm devices={data.devices.devices} baseDomain={data.mine.baseDomain} serviceDomain={data.mine.serviceDomain} privateServiceDomain={data.mine.privateServiceDomain ?? null} gatewayAddress={data.mine.gatewayAddress ?? null} httpsServices={data.mine.httpsServices} onCreated={changed} onDeviceAdded={() => { void reload(); }} />
             </Card>
           </>
         ) : open?.id === "queue" ? (

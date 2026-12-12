@@ -1,4 +1,7 @@
 import { api, tenantApi } from "./api";
+import type { TlsMode } from "../../shared/service-url";
+
+export type { TlsMode };
 
 export interface MyDevice {
   id: string;
@@ -16,6 +19,8 @@ export interface PublicPost {
   port: number;
   /** Served as https://<name>.<base domain> by the gateway. */
   web: boolean;
+  /** Where TLS ends for a web service. */
+  tlsMode: TlsMode;
   author: { handle: string; displayName: string | null };
   isAuthor: boolean;
   address: string | null;
@@ -40,6 +45,9 @@ export interface MyPost {
   proto: "tcp" | "udp";
   port: number;
   web: boolean;
+  tlsMode: TlsMode;
+  /** The full HTTPS address of a web service, from the server. */
+  url?: string | null;
   /** Roles that may connect. Empty = every member. */
   allowedRoleIds: string[];
   status: "pending" | "approved" | "rejected";
@@ -69,6 +77,8 @@ export interface NewPost {
   proto: "tcp" | "udp";
   name?: string;
   web?: boolean;
+  /** Private board only: `device` ends TLS on the device (ADR-0041). */
+  tlsMode?: TlsMode;
   /** Public board only: roles that may connect. Empty = every member. */
   roleIds?: string[];
 }
@@ -78,10 +88,20 @@ const json = (method: string, body?: unknown): RequestInit => ({
   ...(body === undefined ? {} : { body: JSON.stringify(body) }),
 });
 
+export interface MyPosts {
+  baseDomain: string;
+  httpsServices: boolean;
+  serviceDomain: string | null;
+  /** Domain of device-mode names; null when the instance does not offer device mode. */
+  privateServiceDomain?: string | null;
+  gatewayAddress?: string | null;
+  posts: MyPost[];
+}
+
 export const boardsService = {
   myDevices: (tid: string) => tenantApi<{ devices: MyDevice[] }>(tid, "/my-devices"),
   publicBoard: (tid: string) => tenantApi<{ posts: PublicPost[] }>(tid, "/boards/public"),
-  myPosts: (tid: string) => tenantApi<{ baseDomain: string; httpsServices: boolean; serviceDomain: string | null; gatewayAddress?: string | null; posts: MyPost[] }>(tid, "/boards/mine"),
+  myPosts: (tid: string) => tenantApi<MyPosts>(tid, "/boards/mine"),
   children: (tid: string) => tenantApi<{ tailnets: ChildBoard[] }>(tid, "/boards/children"),
   pending: (tid: string) => tenantApi<{ posts: PendingPost[] }>(tid, "/boards/pending"),
   create: (tid: string, post: NewPost) => tenantApi<MyPost>(tid, "/boards/posts", json("POST", post)),

@@ -51,11 +51,14 @@ Claude can use these tools:
 | Members | `list_members`, `remove_member`, `invite`, `list_invitations`, `revoke_invitation` |
 | Join requests | `list_join_requests`, `approve_join_request`, `reject_join_request` |
 | Auth keys | `list_auth_keys`, `create_auth_key`, `revoke_auth_key` |
+| Services | `list_my_devices`, `list_services`, `publish_service`, `remove_service`, `connect_to_service` |
 | Network | `get_acl`, `set_acl`, `list_routes`, `approve_route`, `unapprove_route` |
 | Settings | `get_settings`, `update_settings`, `set_limits`, `list_notifications` |
 | Operator (opt-in) | `instance_overview`, `get_instance_settings`, `update_instance_settings`, `list_tailnet_creators`, `add_tailnet_creator`, `remove_tailnet_creator`, `suspend_tailnet`, `unsuspend_tailnet`, `delete_tailnet`, `disable_user`, `enable_user` |
 
 Each tool checks your permissions in the tailnet. A tool fails with the same error that the dashboard shows. `create_tailnet` works only if you can create a tailnet (operators and tailnet creators).
+
+`publish_service` takes `web` (an https address inside the tailnet) and `tls_mode`. The default `gateway` ends TLS at the gateway of the instance. With `device` (private board only), TLS ends on your device and the coordinator cannot read the traffic. You must supply a certificate from your own CA, and the application gets no `X-Tailnet-*` headers. See [HTTPS that ends on your device](device-https). `list_services` shows `tlsMode` and the full `url` of each web service.
 
 Some tools are destructive. For example, they remove devices or members, or revoke keys. Their descriptions say so. Claude asks you before it uses them.
 

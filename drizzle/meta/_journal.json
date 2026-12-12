@@ -337,6 +337,13 @@
       "when": 1797100001000,
       "tag": "0047_service_auth_jti_per_issuer",
       "breakpoints": true
+    },
+    {
+      "idx": 48,
+      "version": "7",
+      "when": 1797100002000,
+      "tag": "0048_service_tls_mode",
+      "breakpoints": true
     }
   ]
 }

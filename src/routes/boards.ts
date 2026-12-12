@@ -18,12 +18,13 @@ import {
 } from "./helpers.js";
 import { tenantGuard, tenantCtx } from "./guard.js";
 import { logAudit } from "../audit/log.js";
-import { httpsServiceDomain, httpsServicesAvailable } from "../orchestrator/gateway.js";
+import { httpsServiceDomain, httpsServicesAvailable, privateServiceDomain } from "../orchestrator/gateway.js";
 import { getCoordinatorClient } from "../orchestrator/control-client.js";
 import { notify, notifyUser } from "../notifications/service.js";
 import { listTenantDevices, listUserDevices } from "../access/devices.js";
 import { syncTenantAccess } from "../access/sync.js";
-import { roleAllows } from "../access/compiler.js";
+import { roleAllows, servedByGateway, servedOnDevice } from "../access/compiler.js";
+import { serviceUrl } from "../shared/service-url.js";
 import { validateHostname, tenantIdForPublicLink, primaryHostname } from "../orchestrator/hostnames.js";
 import { lintBoardText, parseBoardText, renderBoardHtml } from "../shared/board-text.js";
 import { config } from "../config.js";
@@ -49,6 +50,8 @@ const postBody = z.object({
   name: z.string().optional(),
   /** Serve the name as an HTTPS web address through the gateway (ADR-0030). */
   web: z.boolean().optional(),
+  /** Where TLS ends for a web service: `gateway` (default) or `device` (ADR-0041, private board only). */
+  tlsMode: z.enum(["gateway", "device"]).optional(),
   /** Public board only: the roles whose members may connect. Empty or absent = every member. */
   roleIds: z.array(z.string().uuid()).max(MAX_POST_ROLES).optional(),
 });
@@ -57,7 +60,7 @@ const postBody = z.object({
 const postPatch = postBody
   .omit({ board: true })
   .partial()
-  .extend({ proto: z.enum(["tcp", "udp"]).optional() });
+  .extend({ proto: z.enum(["tcp", "udp"]).optional(), board: z.enum(["public", "private"]).optional() });
 
 type Post = typeof servicePosts.$inferSelect;
 
@@ -90,6 +93,30 @@ async function webServiceProblem(
     return { status: 409, error: "This instance does not serve web addresses", code: "web_unavailable" };
   }
   return null;
+}
+
+/**
+ * Why a post cannot be a device-mode web service (ADR-0041), or null.
+ * The coordinator is only asked for its private service domain when the post becomes one.
+ */
+async function deviceModeProblem(
+  post: { web: boolean; board: string },
+  checkDomain = true,
+): Promise<{ status: number; error: string; code: string } | null> {
+  if (!post.web) return { status: 400, error: "Device mode is for a web address: set web to true", code: "device_mode_needs_web" };
+  if (post.board !== "private") {
+    return { status: 400, error: "Device mode is available on the private board only", code: "device_mode_private_only" };
+  }
+  if (checkDomain && !(await privateServiceDomain())) {
+    return { status: 400, error: "This instance has no private service domain, so device mode is not available", code: "device_mode_unavailable" };
+  }
+  return null;
+}
+
+/** How the coordinator serves the name of a post. A change needs a new push of names and rules. */
+function servedAs(post: Parameters<typeof servedByGateway>[0]): string {
+  if (servedOnDevice(post)) return `device:${post.port}`;
+  return servedByGateway(post) ? `gateway:${post.port}` : "";
 }
 
 /** Answer when the tailnet's public board is turned off; sent and true, or false. */
@@ -161,7 +188,7 @@ boardsRouter.get("/api/tenants/:tenantId/boards/public", requireAuth, tenantGuar
     : [];
   const devices = await listTenantDevices(result.tenant).catch(() => []);
   const deviceById = new Map(devices.map((d) => [d.id, d]));
-  const serviceDomain = await httpsServiceDomain();
+  const domains = { serviceDomain: await httpsServiceDomain(), privateServiceDomain: await privateServiceDomain() };
 
   // A post for some roles only is not shown to other members. Reviewers of the board see every post.
   const seesAll =
@@ -183,12 +210,13 @@ boardsRouter.get("/api/tenants/:tenantId/boards/public", requireAuth, tenantGuar
         proto: post.proto,
         port: post.port,
         web: post.web,
+        tlsMode: post.tlsMode,
         author: { handle: authorHandle, displayName: authorName },
         isAuthor,
         // The address is useful only once a device of the viewer is connected
         address: mine.length > 0 || isAuthor ? (device?.address ?? null) : null,
         // The web address works on the author's devices and on connected devices
-        url: post.web && post.name && serviceDomain && (mine.length > 0 || isAuthor) ? `https://${post.name}.${serviceDomain}` : null,
+        url: mine.length > 0 || isAuthor ? serviceUrl(post, domains) : null,
         deviceOnline: device?.online ?? false,
         restricted: post.allowedRoleIds.length > 0,
         canConnect,
@@ -276,16 +304,20 @@ boardsRouter.get("/api/tenants/:tenantId/boards/mine", requireAuth, tenantGuard(
     : [];
   const devices = await listUserDevices(result.tenant, userId).catch(() => []);
   const deviceById = new Map(devices.map((d) => [d.id, d]));
+  const domains = { serviceDomain: await httpsServiceDomain(), privateServiceDomain: await privateServiceDomain() };
   res.json({
     baseDomain: config.baseDomain,
     // The form offers "web address" only when the gateway can serve it
     httpsServices: await httpsServicesAvailable(),
     // Web services are `<name>.<serviceDomain>`, never under baseDomain (ADR-0038)
-    serviceDomain: await httpsServiceDomain(),
+    serviceDomain: domains.serviceDomain,
+    // The form offers device mode only when the coordinator has this domain (ADR-0041)
+    privateServiceDomain: domains.privateServiceDomain,
     // A web application accepts identity headers only from this address
-    gatewayAddress: posts.some((p) => p.web) ? await getCoordinatorClient(result.tenant).gatewayAddress().catch(() => null) : null,
+    gatewayAddress: posts.some((p) => servedByGateway(p)) ? await getCoordinatorClient(result.tenant).gatewayAddress().catch(() => null) : null,
     posts: posts.map((p) => ({
       ...p,
+      url: serviceUrl(p, domains),
       device: deviceById.get(p.nodeId) ?? null,
       connections:
         p.board === "public"
@@ -341,7 +373,10 @@ boardsRouter.post("/api/tenants/:tenantId/boards/posts", requireAuth, tenantGuar
     res.status(409).json({ error: "That service name is already in use" });
     return;
   }
-  const webProblem = data.web ? await webServiceProblem(named.name, data.proto) : null;
+  const tlsMode = data.tlsMode ?? "gateway";
+  const webProblem =
+    (tlsMode === "device" ? await deviceModeProblem({ web: data.web ?? false, board: data.board }) : null) ??
+    (data.web ? await webServiceProblem(named.name, data.proto, tlsMode === "gateway") : null);
   if (webProblem) {
     res.status(webProblem.status).json({ error: webProblem.error, code: webProblem.code });
     return;
@@ -394,6 +429,7 @@ boardsRouter.post("/api/tenants/:tenantId/boards/posts", requireAuth, tenantGuar
         proto: data.proto,
         port: data.port,
         web: data.web ?? false,
+        tlsMode,
         allowedRoleIds,
         status: approved ? "approved" : "pending",
         reviewedById: approved && data.board === "public" ? userId : null,
@@ -471,6 +507,7 @@ boardsRouter.patch("/api/tenants/:tenantId/boards/posts/:postId", requireAuth, t
   if (data.port !== undefined) updates.port = data.port;
   if (data.proto !== undefined) updates.proto = data.proto;
   if (data.web !== undefined) updates.web = data.web;
+  if (data.tlsMode !== undefined) updates.tlsMode = data.tlsMode;
   if (data.roleIds !== undefined) {
     if (data.roleIds.length > 0 && post.board !== "public") {
       res.status(400).json({ error: "Only a public service can be for some roles", code: "roles_need_public" });
@@ -484,16 +521,23 @@ boardsRouter.patch("/api/tenants/:tenantId/boards/posts/:postId", requireAuth, t
     updates.allowedRoleIds = allowed;
   }
   // The rules of a web service hold for the post as it will be after this change
-  if (updates.web ?? post.web) {
-    const webProblem = await webServiceProblem(
-      updates.name !== undefined ? updates.name : post.name,
-      updates.proto ?? post.proto,
-      !post.web,
-    );
-    if (webProblem) {
-      res.status(webProblem.status).json({ error: webProblem.error, code: webProblem.code });
-      return;
-    }
+  const web = updates.web ?? post.web;
+  const tlsMode = updates.tlsMode ?? post.tlsMode ?? "gateway";
+  const wasOnGateway = post.web && post.tlsMode !== "device";
+  // A post never changes board; the answer is explicit for a device-mode post, which cannot be public
+  const board = tlsMode === "device" && data.board === "public" ? "public" : post.board;
+  const webProblem =
+    (tlsMode === "device" ? await deviceModeProblem({ web, board }, post.tlsMode !== "device") : null) ??
+    (web
+      ? await webServiceProblem(
+          updates.name !== undefined ? updates.name : post.name,
+          updates.proto ?? post.proto,
+          tlsMode === "gateway" && !wasOnGateway,
+        )
+      : null);
+  if (webProblem) {
+    res.status(webProblem.status).json({ error: webProblem.error, code: webProblem.code });
+    return;
   }
 
   // What the post opens changed: an approval of the old target does not
@@ -521,8 +565,19 @@ boardsRouter.patch("/api/tenants/:tenantId/boards/posts/:postId", requireAuth, t
     const [updated] = await db.update(servicePosts).set(updates).where(eq(servicePosts.id, post.id)).returning();
     const namesChanged = updated.name !== post.name || (updated.name !== null && updated.nodeId !== post.nodeId);
     const rolesChanged = JSON.stringify([...updated.allowedRoleIds].sort()) !== JSON.stringify([...post.allowedRoleIds].sort());
-    if ((targetChanged && post.board === "public") || namesChanged || backToReview || rolesChanged) {
+    const servedChanged = servedAs(updated) !== servedAs(post);
+    if ((targetChanged && post.board === "public") || namesChanged || backToReview || rolesChanged || servedChanged) {
       await syncTenantAccess(result.tenant.id);
+    }
+    if (tlsMode !== (post.tlsMode ?? "gateway")) {
+      logAudit({
+        tenantId: result.tenant.id,
+        actorUserId: userId,
+        action: "tenant_settings_updated",
+        targetType: "tenant",
+        targetId: result.tenant.id,
+        metadata: { operation: "service_post_tls_mode_changed", postId: post.id, from: post.tlsMode ?? "gateway", to: tlsMode },
+      });
     }
     if (backToReview || (targetChanged && post.board === "public" && updated.status === "pending")) {
       notify(result.tenant.id, "service_approval_requested", {

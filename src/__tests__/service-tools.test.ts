@@ -34,6 +34,17 @@ describe("MCP service tools", () => {
     expect(body).toEqual({ board: "public", title: "DNS", nodeId: "12", port: 53, proto: "udp", roleIds: [ROLE] });
   });
 
+  it("publish_service passes tls_mode as tlsMode and tells what device mode costs", async () => {
+    const [[, , body]] = await run("publish_service", { tailnet_id: T, device_id: "12", port: 7000, title: "Pilot", name: "pilot", web: true, tls_mode: "device" });
+    expect(body).toEqual({ board: "private", title: "Pilot", nodeId: "12", port: 7000, name: "pilot", web: true, tlsMode: "device" });
+    const tool = TOOL_DEFS.find((d) => d.name === "publish_service")!;
+    expect(tool.shape).toHaveProperty("tls_mode");
+    for (const fact of [/ends on the member's device/, /cannot read the traffic/, /their own CA/, /no X-Tailnet-\* headers/]) {
+      expect(tool.description).toMatch(fact);
+    }
+    expect(TOOL_DEFS.find((d) => d.name === "list_services")!.description).toMatch(/tlsMode/);
+  });
+
   it("refuses ids that could change the request path", async () => {
     await expect(run("publish_service", { tailnet_id: T, device_id: "../x", port: 1, title: "t" })).rejects.toThrow(/device_id/);
     await expect(run("remove_service", { tailnet_id: T, service_id: "1/../2" })).rejects.toThrow(/service_id/);
