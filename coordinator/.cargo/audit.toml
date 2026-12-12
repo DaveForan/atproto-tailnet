@@ -1,0 +1,4 @@
+[advisories]
+# RUSTSEC-2026-0620: the AVX-512 backend of curve25519-dalek 4.x builds only on nightly.
+# We build on stable, and we use only X25519 with our own scalars. crypto_box has no release on 5.x.
+ignore = ["RUSTSEC-2026-0620"]
