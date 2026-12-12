@@ -79,9 +79,10 @@ approver must confirm one more statement.
   scanner), a delivery id that the signature covers.
 - Recovery codes: 20 characters, stored as HMAC with a key from
   `SESSION_SECRET`. Old codes stay valid.
-- Collective keys: `v2:` ciphertext bound to the tenant and DID. A plaintext or
-  old key is encrypted again on load.
-- `/credentials/verify` accepts only issuers of this instance.
+- Collective keys: `v2:` ciphertext bound to the tenant. A plaintext or old
+  key is encrypted again on load.
+- `/credentials/verify` answers `valid: false` for an issuer that this
+  instance does not host.
 - DID documents: the `id` must match, the signing key comes from
   `assertionMethod` or `authentication` only.
 - The service-auth replay cache is keyed on issuer and token id (migration
@@ -105,6 +106,26 @@ approver must confirm one more statement.
 - A weekly workflow checks that the resolver image validates DNSSEC with the
   current root key.
 
+## Security review (2026-12-11)
+
+Two independent reviews read the changes of this ADR and of ADR-0041. They
+found no fault of high severity. These faults are fixed:
+
+- The open filter narrowed only the source `*`. A policy with a wide prefix
+  (`100.64.0.0/10`) still let in the gateway and devices that only a rule
+  links. Each rule now keeps only the sources that are open devices.
+- The gateway of a child tenant counted as an open device.
+- A private service (ADR-0041) kept its rule and name when the machine got a
+  new owner. The coordinator now checks the owner of the device.
+- The private service domain can no longer be the service domain, or a name
+  under the base domain.
+- `/credentials/verify` answered `valid: true` for an issuer that anyone can
+  make.
+- The Kubernetes relay had no `COORD_TRUSTED_PROXIES`, so the new connection
+  limit counted all clients as one address.
+- `scripts/service-ca`: arguments with a line break are refused, and the CA
+  permits no IP address names.
+
 ## Accepted risks
 
 - **No unique database index on node keys.** A migration could fail on data
@@ -120,6 +141,14 @@ approver must confirm one more statement.
   has a fixed address and only the app is on that network.
 - **The DNS provider token** can edit the whole zone when the provider has no
   narrower scope. The deploy guides tell the operator to restrict it.
+- **Old collective key forms are still read.** A plaintext or unbound key row
+  is accepted once and stored again in the bound form. A database writer can
+  use this path. The same writer can also replace the public key in the row,
+  so the binding is defence in depth only.
+- **A freed node key can be taken.** After a device is removed, a peer that
+  saw its node key can register that key on its own machine. The removed
+  machine then cannot register again until it makes a new key (log out, log
+  in). The peer gets no traffic of the removed machine.
 - **Commits are not signed.** This is the choice of the repository owner.
 - **`npm audit` is not a CI gate.** The known advisories are in packages that
   the @atproto libraries pin.

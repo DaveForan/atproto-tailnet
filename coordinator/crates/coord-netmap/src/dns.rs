@@ -29,6 +29,13 @@ pub fn dns_view(
     let Some(base) = dns.base_domain.as_deref() else {
         return DnsConfig { resolvers: Some(vec![]), domains: Some(vec![]), routes: None, proxied: None, extra_records: None };
     };
+    // Security: a private name is for the devices of its owner. A machine can get a new owner.
+    let owned_by = |node: i64, owner: Option<&str>| -> bool {
+        let current = if node == self_id { self_owner } else { visible_peers.iter().find(|p| p.node_id.as_i64() == node).and_then(|p| p.owner.as_deref()) };
+        owner.is_some() && current == owner
+    };
+    // Under the base domain, a private name could take the name of a device.
+    let private_domain = private_domain.filter(|d| *d != base && !d.ends_with(&format!(".{base}")) && Some(*d) != service_domain);
     let address_of = |node: i64| -> Option<String> {
         if node == self_id {
             return Some(self_ip.to_string());
@@ -42,6 +49,9 @@ pub fn dns_view(
         .filter(|r| r.visible_to(self_id, self_owner))
         // An HTTPS service resolves to the gateway. Every other name resolves to its device.
         .filter_map(|r| {
+            if r.private && !owned_by(r.node, r.owner.as_deref()) {
+                return None;
+            }
             if r.private {
                 // Security: never under the service domain. The gateway holds a certificate for those names.
                 return Some(DnsExtraRecord { name: format!("{}.{}", r.name, private_domain?), value: address_of(r.node)? });
@@ -65,7 +75,7 @@ pub fn dns_view(
     if let Some(domain) = service_domain.filter(|d| *d != base) {
         routes.entry(domain.to_string()).or_default();
     }
-    if let Some(domain) = private_domain.filter(|d| *d != base) {
+    if let Some(domain) = private_domain {
         routes.entry(domain.to_string()).or_default();
     }
     let routes = (!routes.is_empty()).then_some(routes);
@@ -133,6 +143,18 @@ mod tests {
         assert!(gateway.extra_records.unwrap_or_default().iter().all(|r| !r.name.starts_with("pilot.")));
         let no_domain = dns_view(1, Some("alice"), "100.64.0.1", &[], &private_dns(), Some(7), Some("svc.ts.example.com"), None);
         assert!(no_domain.extra_records.unwrap_or_default().iter().all(|r| !r.name.starts_with("pilot.")));
+    }
+
+    #[test]
+    fn a_private_service_has_no_name_on_a_device_with_another_owner_or_under_the_base_domain() {
+        let mut moved = private_dns();
+        moved.records[1].owner = Some("bob".into());
+        let view = dns_view(1, Some("alice"), "100.64.0.1", &[], &moved, Some(7), Some("svc.ts.example.com"), Some("svc.internal"));
+        assert!(view.extra_records.unwrap_or_default().iter().all(|r| !r.name.starts_with("pilot.")));
+        for bad in ["ts.example.com", "quiet-harbor.ts.example.com", "svc.ts.example.com"] {
+            let view = dns_view(1, Some("alice"), "100.64.0.1", &[], &private_dns(), Some(7), Some("svc.ts.example.com"), Some(bad));
+            assert!(view.extra_records.unwrap_or_default().iter().all(|r| !r.name.starts_with("pilot.")), "{bad}");
+        }
     }
 
     #[test]

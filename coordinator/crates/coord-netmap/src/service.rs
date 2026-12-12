@@ -127,7 +127,8 @@ impl NetmapService {
         let gateway = self.gateways.get(tenant_id);
         // Security: the gateway has no owner, but it is never an open device.
         // Its key is in the relay process (ADR-0038), so it gets only the service rules.
-        let open = |id: i64, owner: Option<&str>| Some(id) != gateway && access.is_open_for(owner);
+        // The gateway of a child tenant has the same key holder, so no gateway is open.
+        let open = |id: i64, owner: Option<&str>| Some(id) != gateway && !self.gateways.is_gateway(id) && access.is_open_for(owner);
         let self_open = open(node_id.as_i64(), detail.attrs.owner.as_deref());
         let children = self.store.get_child_tenants(tenant_id).await;
         // The member view is tenant-scoped: child tenants' devices never show through it.
@@ -140,7 +141,14 @@ impl NetmapService {
         // These rules hold in both modes, so an ACL policy cannot block a published service.
         let mut rules = access.rules.clone();
         let everyone: Vec<i64> = all_peers.iter().map(|p| p.node_id.as_i64()).chain([node_id.as_i64()]).filter(|id| Some(*id) != gateway).collect();
-        rules.extend(service_rules(&dns, gateway, &everyone));
+        let self_owner_now = detail.attrs.owner.as_deref();
+        let owner_of = |id: i64| -> Option<&str> {
+            if id == node_id.as_i64() {
+                return self_owner_now;
+            }
+            all_peers.iter().find(|p| p.node_id.as_i64() == id)?.owner.as_deref()
+        };
+        rules.extend(service_rules(&dns, gateway, &everyone, &owner_of));
         let view = member_view(node_id.as_i64(), detail.attrs.owner.as_deref(), &ipv4.to_string(), &all_peers, &rules);
         let (peers, packet_filter): (Vec<coord_core::PeerInfo>, Vec<FilterRule>) = if self_open {
             // An open device sees the other open devices, and the devices that the rules link it to.
@@ -295,16 +303,91 @@ fn is_default_route(prefix: &str) -> bool {
     prefix == "0.0.0.0/0" || prefix == "::/0"
 }
 
-/// Replaces the source `*` of each rule with `sources`. A rule with no source left is dropped.
+/// Address and prefix length of `10.0.0.0/8` or `10.0.0.1`.
+fn parse_prefix(s: &str) -> Option<(std::net::IpAddr, u8)> {
+    let (addr, len) = match s.split_once('/') {
+        Some((a, l)) => (a.parse::<std::net::IpAddr>().ok()?, l.parse::<u8>().ok()?),
+        None => {
+            let a = s.parse::<std::net::IpAddr>().ok()?;
+            (a, if a.is_ipv4() { 32 } else { 128 })
+        }
+    };
+    (len <= if addr.is_ipv4() { 32 } else { 128 }).then_some((addr, len))
+}
+
+/// True when the prefix `inner` is inside the prefix `outer`.
+fn prefix_contains(outer: &str, inner: &str) -> bool {
+    let (Some((o, olen)), Some((i, ilen))) = (parse_prefix(outer), parse_prefix(inner)) else { return false };
+    let bits = |a: std::net::IpAddr| match a {
+        std::net::IpAddr::V4(v) => (u32::from(v) as u128) << 96,
+        std::net::IpAddr::V6(v) => u128::from(v),
+    };
+    if o.is_ipv4() != i.is_ipv4() || olen > ilen {
+        return false;
+    }
+    let mask = if olen == 0 { 0 } else { u128::MAX << (128 - olen as u32) };
+    bits(o) & mask == bits(i) & mask
+}
+
+/// Keeps, for each rule, only the prefixes in `sources` that the sources of the rule cover.
+/// Security: the policy of the tenant applies to open devices only. A source of `*` or of a wide
+/// prefix must not let in the gateway, or a device that only a rule links.
+/// A rule with no source left is dropped.
 fn open_sources_only(filter: Vec<FilterRule>, sources: &[String]) -> Vec<FilterRule> {
     filter
         .into_iter()
         .filter_map(|mut rule| {
-            if rule.src_ips.iter().any(|s| s == "*") {
-                rule.src_ips.retain(|s| s != "*");
-                rule.src_ips.extend(sources.iter().cloned());
-            }
+            let covered = |open: &String| rule.src_ips.iter().any(|s| s == "*" || prefix_contains(s, open));
+            let mut kept: Vec<String> = sources.iter().filter(|o| covered(o)).cloned().collect();
+            // A narrow source inside the route of an open device stays as it is.
+            let inside = |s: &String| !kept.iter().any(|k| prefix_contains(s, k)) && sources.iter().any(|open| prefix_contains(open, s));
+            let narrow: Vec<String> = rule.src_ips.iter().filter(|s| inside(s)).cloned().collect();
+            kept.extend(narrow);
+            rule.src_ips = kept;
             (!rule.src_ips.is_empty()).then_some(rule)
         })
         .collect()
+}
+
+#[cfg(test)]
+mod open_sources_tests {
+    use super::*;
+    use coord_proto::map::{NetPortRange, PortRange};
+
+    fn rule(src: &[&str]) -> FilterRule {
+        FilterRule {
+            src_ips: src.iter().map(|s| s.to_string()).collect(),
+            dst_ports: vec![NetPortRange { ip: "100.64.0.1".into(), ports: PortRange { first: 22, last: 22 } }],
+            ip_proto: None,
+        }
+    }
+
+    fn narrowed(src: &[&str]) -> Vec<String> {
+        // Open devices: 100.64.0.2 and 100.64.0.3, which also routes 192.168.1.0/24. Not open: 100.64.0.9.
+        let open: Vec<String> = ["100.64.0.2/32", "100.64.0.3/32", "192.168.1.0/24", "fd7a::3/128"].iter().map(|s| s.to_string()).collect();
+        open_sources_only(vec![rule(src)], &open).into_iter().flat_map(|r| r.src_ips).collect()
+    }
+
+    #[test]
+    fn a_wide_source_lets_in_open_devices_only() {
+        for wide in ["*", "100.64.0.0/10", "0.0.0.0/0"] {
+            let got = narrowed(&[wide]);
+            assert!(got.contains(&"100.64.0.2/32".to_string()) && got.contains(&"100.64.0.3/32".to_string()), "{wide}: {got:?}");
+            assert!(!got.iter().any(|s| s == wide || s.starts_with("100.64.0.9")), "{wide}: {got:?}");
+        }
+        assert_eq!(narrowed(&["::/0"]), vec!["fd7a::3/128"]);
+    }
+
+    #[test]
+    fn a_source_that_is_not_an_open_device_is_dropped() {
+        assert!(narrowed(&["100.64.0.9"]).is_empty());
+        assert!(narrowed(&["100.64.0.9/32", "10.0.0.0/8", "not an address"]).is_empty());
+    }
+
+    #[test]
+    fn a_narrow_source_of_an_open_device_stays() {
+        assert_eq!(narrowed(&["100.64.0.2"]), vec!["100.64.0.2/32"]);
+        assert_eq!(narrowed(&["192.168.1.5"]), vec!["192.168.1.5"]);
+        assert_eq!(narrowed(&["192.168.0.0/16"]), vec!["192.168.1.0/24"]);
+    }
 }

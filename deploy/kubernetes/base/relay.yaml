@@ -58,6 +58,9 @@ spec:
             - { name: COORD_ROLE, value: relay }
             - { name: COORD_LISTEN, value: "0.0.0.0:9443" }
             - { name: COORD_STUN_LISTEN, value: "0.0.0.0:3478" }
+            # Set this to the CIDR of the ingress controller pods. Without it, the relay counts
+            # all clients as the controller address and the limit for each address (256) applies to all
+            - { name: COORD_TRUSTED_PROXIES, value: "" }
             - { name: COORD_STORE_BACKEND, value: postgres }
             # The relay key stays the same for the life of the volume
             - { name: COORD_DERP_KEY_PATH, value: /var/lib/coordinator/derp.key }

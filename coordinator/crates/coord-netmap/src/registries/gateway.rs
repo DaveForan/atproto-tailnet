@@ -26,6 +26,11 @@ impl GatewayRegistry {
         self.tenants.read().unwrap_or_else(|e| e.into_inner()).get(&tenant).copied()
     }
 
+    /// True when `node_id` is the gateway of any tenant. A device can see the gateway of a child tenant.
+    pub fn is_gateway(&self, node_id: i64) -> bool {
+        self.tenants.read().unwrap_or_else(|e| e.into_inner()).values().any(|n| *n == node_id)
+    }
+
     pub fn remove(&self, tenant: TenantId) {
         self.tenants.write().unwrap_or_else(|e| e.into_inner()).remove(&tenant);
     }

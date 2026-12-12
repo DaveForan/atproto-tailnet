@@ -250,6 +250,9 @@ async fn main() -> anyhow::Result<()> {
     // Its certificate covers only `*.<COORD_SERVICE_DOMAIN>` and it needs this process's relay (ADR-0038).
     let service_domain = parse_service_domain(std::env::var("COORD_SERVICE_DOMAIN").ok().as_deref(), derp_hostname.as_deref())?;
     let private_service_domain = parse_private_service_domain(std::env::var("COORD_PRIVATE_SERVICE_DOMAIN").ok().as_deref())?;
+    if service_domain.as_deref().is_some_and(|d| d == private_service_domain || private_service_domain.ends_with(&format!(".{d}"))) {
+        anyhow::bail!("COORD_PRIVATE_SERVICE_DOMAIN must not be the service domain or a name under it: the gateway holds a certificate for those names");
+    }
     let gateway_cert = std::env::var("COORD_GATEWAY_CERT").ok().filter(|p| !p.is_empty());
     let gateway_key = std::env::var("COORD_GATEWAY_KEY").ok().filter(|p| !p.is_empty());
     if role.serves_relay() && (gateway_cert.is_none() || gateway_key.is_none()) {
@@ -327,6 +330,9 @@ async fn main() -> anyhow::Result<()> {
     .map_err(|e| anyhow::anyhow!("COORD_TRUSTED_PROXIES: {e}"))?;
     if trusted_proxies.is_empty() {
         tracing::info!("COORD_TRUSTED_PROXIES not set: client addresses are the TCP peers");
+        if role.serves_relay() {
+            tracing::warn!("COORD_TRUSTED_PROXIES is not set on a relay. If a proxy is in front of it, all clients count as one address for the connection limit");
+        }
     }
     coordinator = coordinator.with_trusted_proxies(trusted_proxies);
 

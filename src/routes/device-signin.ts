@@ -5,6 +5,7 @@
  * the device then waits for an approver.
  */
 
+import { syncTenantAccess } from "../access/sync.js";
 import { Router } from "express";
 import { BlockList, isIP } from "node:net";
 import rateLimit from "express-rate-limit";
@@ -192,6 +193,10 @@ deviceSignInRouter.post("/api/device-auth/:id/approve", requireSession, approveL
     res.status(404).json({ error: "Sign-in link not found, expired or already used" });
     return;
   }
+  // The machine can have had another owner. Rules and names that named it for that owner must go now.
+  await syncTenantAccess(result.tenant.id).catch((err) =>
+    logger.warn({ tenantId: result.tenant.id, err }, "failed to sync access after device sign-in"),
+  );
   logAudit({
     tenantId: result.tenant.id,
     actorUserId: userId,

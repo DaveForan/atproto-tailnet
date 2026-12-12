@@ -4,11 +4,17 @@ use coord_proto::map::{FilterRule, NetPortRange, PortRange};
 /// Viewers reach the gateway's web ports, and the gateway reaches the published device port.
 /// `everyone` lists all devices except the gateway, for services that every device sees.
 /// A private service (ADR-0041) gets one rule: the devices of its owner reach its port. The gateway gets none.
-pub fn service_rules(dns: &coord_core::TenantDns, gateway: Option<i64>, everyone: &[i64]) -> Vec<coord_core::AccessRule> {
+/// Security: the rule holds only while the device belongs to that owner (`owner_of`). A machine can get a new owner.
+pub fn service_rules<'a>(
+    dns: &coord_core::TenantDns,
+    gateway: Option<i64>,
+    everyone: &[i64],
+    owner_of: &dyn Fn(i64) -> Option<&'a str>,
+) -> Vec<coord_core::AccessRule> {
     use coord_core::{AccessPort, AccessProto, AccessRule};
     let tcp = |port: u16| AccessPort { proto: AccessProto::Tcp, first: port, last: port };
     let mut rules = Vec::new();
-    for record in dns.records.iter().filter(|r| r.private && r.owner.is_some() && Some(r.node) != gateway) {
+    for record in dns.records.iter().filter(|r| r.private && r.owner.is_some() && Some(r.node) != gateway && owner_of(r.node) == r.owner.as_deref()) {
         let Some(port) = record.port else { continue };
         rules.push(AccessRule { src_owner: record.owner.clone(), src_nodes: Vec::new(), dst_node: record.node, ports: vec![tcp(port)] });
     }
@@ -119,7 +125,7 @@ mod service_rules_tests {
     #[test]
     fn a_private_service_opens_its_port_to_the_owner_and_not_to_the_gateway() {
         for gateway in [Some(9), None] {
-            let rules = service_rules(&dns(true), gateway, &[1, 2, 3]);
+            let rules = service_rules(&dns(true), gateway, &[1, 2, 3], &|_| Some("alice"));
             assert_eq!(rules.len(), 1);
             assert_eq!((rules[0].src_owner.as_deref(), rules[0].dst_node), (Some("alice"), 3));
             assert!(rules[0].src_nodes.is_empty());
@@ -128,9 +134,15 @@ mod service_rules_tests {
     }
 
     #[test]
+    fn a_private_service_opens_nothing_on_a_device_with_another_owner() {
+        assert!(service_rules(&dns(true), Some(9), &[1, 2, 3], &|_| Some("bob")).is_empty());
+        assert!(service_rules(&dns(true), Some(9), &[1, 2, 3], &|_| None).is_empty());
+    }
+
+    #[test]
     fn a_gateway_service_needs_a_gateway() {
-        assert!(service_rules(&dns(false), None, &[1, 2, 3]).is_empty());
-        let rules = service_rules(&dns(false), Some(9), &[1, 2, 3]);
+        assert!(service_rules(&dns(false), None, &[1, 2, 3], &|_| None).is_empty());
+        let rules = service_rules(&dns(false), Some(9), &[1, 2, 3], &|_| None);
         assert!(rules.iter().any(|r| r.src_nodes == vec![9] && r.dst_node == 3));
         assert!(rules.iter().any(|r| r.dst_node == 9 && r.src_owner.as_deref() == Some("alice")));
     }

@@ -52,6 +52,11 @@ while [ $# -gt 0 ]; do
   esac
 done
 
+# grep checks each line by itself, so a value with a line break could pass a check with one good line
+for value in "$cmd" "$name" "$domain" "$dir" "$days"; do
+  case $value in *$'\n'* | *$'\r'*) die "an argument has a line break" ;; esac
+done
+
 label='[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?'
 
 check_domain() {
@@ -86,7 +91,7 @@ CN = Tailnet service CA ($domain)
 basicConstraints = critical, CA:TRUE, pathlen:0
 keyUsage = critical, keyCertSign, cRLSign
 subjectKeyIdentifier = hash
-nameConstraints = critical, permitted;DNS:$domain
+nameConstraints = critical, permitted;DNS:$domain, excluded;IP:0.0.0.0/0.0.0.0, excluded;IP:0:0:0:0:0:0:0:0/0:0:0:0:0:0:0:0
 EOF
     openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-256 -out "$ca_key" 2>/dev/null
     chmod 600 "$ca_key"

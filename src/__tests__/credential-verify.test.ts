@@ -48,9 +48,9 @@ beforeEach(() => {
 });
 
 describe("POST /api/credentials/verify", () => {
-  it("a good signature from an issuer this instance does not host is valid but not trusted", async () => {
+  it("a good signature from an issuer this instance does not host is not valid", async () => {
     results.push([], []); // no local collective has this DID; not revoked
-    expect(await verify()).toMatchObject({ valid: true, trustedIssuer: false });
+    expect(await verify()).toMatchObject({ valid: false, trustedIssuer: false });
   });
 
   it("a credential from a collective of this instance has a trusted issuer", async () => {

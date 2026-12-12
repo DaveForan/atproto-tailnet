@@ -476,6 +476,12 @@ credentialsRouter.post(
       return;
     }
 
+    // Security: a credential from an issuer that this instance does not host proves nothing here.
+    if (!trustedIssuer) {
+      res.json({ ...result, trustedIssuer, valid: false, error: "Issuer is not a collective of this instance" });
+      return;
+    }
+
     res.json({ ...result, trustedIssuer });
   },
 );

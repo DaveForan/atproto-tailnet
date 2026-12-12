@@ -223,7 +223,8 @@ authRouter.get("/auth/callback", async (req, res) => {
       }
       await tx
         .update(users)
-        .set({ handle, displayName, avatarUrl, updatedAt: new Date(), ...verified })
+        // An unverified handle is not written again: another account can hold it by now.
+        .set({ ...(profile.handle ? { handle } : {}), displayName, avatarUrl, updatedAt: new Date(), ...verified })
         .where(eq(users.id, existing.id));
       return existing;
     });
