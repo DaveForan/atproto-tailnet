@@ -76,9 +76,7 @@ describe("httpsServicesAvailable", () => {
   it.each([
     ["the dashboard host", "tailnet.example.org"],
     ["a parent of the dashboard host", "example.org"],
-    ["a name under the dashboard host", "dev.tailnet.example.org"],
     ["the control domain", "control.example.org"],
-    ["a name under the control domain", "dev.control.example.org"],
     ["the coordinator host", "coord"],
     ["BASE_DOMAIN", "ts.example.org"],
     ["a parent of BASE_DOMAIN", "ORG"],
@@ -86,6 +84,11 @@ describe("httpsServicesAvailable", () => {
     h.probe.mockResolvedValue({ bootId: "b", gateway: false, serviceDomain: null, privateServiceDomain: "svc.internal", deviceServiceDomain: domain });
     expect(await deviceServiceDomain(1_000)).toBeNull();
     expect(await privateServiceDomain(1_000)).toBe("svc.internal");
+  });
+
+  it.each(["dev.tailnet.example.org", "dev.control.example.org"])("a device service domain under a host of the instance (%s) is used: the dashboard host can be the registered domain", async (domain) => {
+    h.probe.mockResolvedValue({ bootId: "b", gateway: false, serviceDomain: null, privateServiceDomain: "svc.internal", deviceServiceDomain: domain });
+    expect(await deviceServiceDomain(1_000)).toBe(domain);
   });
 
   it("a device service domain under BASE_DOMAIN is used, and its label becomes a reserved tailnet address", async () => {

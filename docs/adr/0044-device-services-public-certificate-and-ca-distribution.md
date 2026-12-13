@@ -61,8 +61,9 @@ the name resolves to the device, the gateway answers 404, and there are no
   it ends. When a service with a certificate is removed, renamed or changes
   mode, only the same author in the same tailnet can take the name again
   before that end (`device_public_name_holds`).
-- **Protected hosts.** The device service domain must not be equal to, a
-  parent of, or under the host of the app, the control URL or the relay. A
+- **Protected hosts.** The device service domain must not be equal to, or a
+  parent of, the host of the app, the control URL or the relay. A name under
+  such a host is permitted: the app host can be the registered domain itself. A
   member would get a certificate for that host. The coordinator refuses to
   start (`COORD_RESERVED_HOSTS`), the app turns the mode off, and the
   challenge path answers 404 on the app and control hosts. A tailnet cannot

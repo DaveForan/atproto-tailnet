@@ -36,13 +36,14 @@ export function isInstanceHost(host: string, cfg: InstanceHosts = config): boole
 
 /**
  * True when names under `domain` can be issued to members.
- * Security: a domain that is, contains or is under a host of the instance, or that contains BASE_DOMAIN,
+ * Security: a domain that is or contains a host of the instance, or that contains BASE_DOMAIN,
  * lets a member get a public certificate for the dashboard, the control plane or a tailnet address.
+ * A domain under a host is permitted: the dashboard host can be the registered domain itself.
  */
 export function deviceDomainIsSafe(domain: string, cfg: InstanceHosts = config): boolean {
   const d = domain.toLowerCase();
   if (isOrIsUnder(cfg.baseDomain.toLowerCase(), d)) return false;
-  return !instanceHosts(cfg).some((h) => isOrIsUnder(h, d) || isOrIsUnder(d, h));
+  return !instanceHosts(cfg).some((h) => isOrIsUnder(h, d));
 }
 
 /** The label of a device service domain that is `<label>.<BASE_DOMAIN>`, else null. A tailnet must not have this address. */

@@ -482,7 +482,8 @@ fn parse_private_service_domain(value: Option<&str>) -> anyhow::Result<String> {
 
 /// The device service domain (ADR-0044): a public domain for names that a public certificate authority issues for. Unset: off.
 /// Security: never the service domain, a name under it or a parent of it. The gateway holds a certificate for those names.
-/// Security: the same for each protected host. A member could get a certificate for that host, and devices would not resolve it.
+/// Security: never a protected host or a parent of one. A member could get a certificate for that host, and devices would not resolve it.
+/// A name under a protected host is permitted: the app host can be the registered domain itself.
 fn parse_device_service_domain(value: Option<&str>, service_domain: Option<&str>, private_service_domain: &str, protected_hosts: &[String]) -> anyhow::Result<Option<String>> {
     let Some(domain) = value.map(str::trim).filter(|v| !v.is_empty()) else { return Ok(None) };
     if domain.len() > 253 || domain.split('.').count() < 2 || !domain.split('.').all(coord_core::dns::is_dns_label) {
@@ -496,8 +497,8 @@ fn parse_device_service_domain(value: Option<&str>, service_domain: Option<&str>
     if service_domain.is_some_and(|s| under(domain, s) || under(s, domain)) {
         anyhow::bail!("COORD_DEVICE_SERVICE_DOMAIN must not be the service domain, a name under it or a parent of it: the gateway holds a certificate for those names");
     }
-    if let Some(host) = protected_hosts.iter().find(|h| under(domain, h) || under(h, domain)) {
-        anyhow::bail!("COORD_DEVICE_SERVICE_DOMAIN {domain:?} must not be the host {host:?}, a name under it or a parent of it; use a domain for device services only");
+    if let Some(host) = protected_hosts.iter().find(|h| under(h, domain)) {
+        anyhow::bail!("COORD_DEVICE_SERVICE_DOMAIN {domain:?} must not be the host {host:?} or a parent of it; use a domain for device services only");
     }
     Ok(Some(domain.to_string()))
 }
@@ -708,7 +709,7 @@ mod tests {
         assert!(parent.contains("tailnets.example.com"), "the error names the host: {parent}");
         for host in ["tailnets.example.com", "control.example.com", "derp.example.com"] {
             assert!(parse(host).is_err(), "equal to {host}");
-            assert!(parse(&format!("dev.{host}")).is_err(), "under {host}");
+            assert!(parse(&format!("dev.{host}")).is_ok(), "under {host}: the app host can be the registered domain");
         }
         let only = |host: &str| parse_device_service_domain(Some("example.net"), None, "svc.internal", &[host.to_string()]);
         assert!(only("derp.example.net").is_err(), "a parent of the host");
