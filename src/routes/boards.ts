@@ -18,14 +18,16 @@ import {
 } from "./helpers.js";
 import { tenantGuard, tenantCtx } from "./guard.js";
 import { logAudit } from "../audit/log.js";
-import { httpsServiceDomain, httpsServicesAvailable, privateServiceDomain } from "../orchestrator/gateway.js";
+import { deviceServiceDomain, httpsServiceDomain, httpsServicesAvailable, privateServiceDomain } from "../orchestrator/gateway.js";
 import { getCoordinatorClient } from "../orchestrator/control-client.js";
 import { notify, notifyUser } from "../notifications/service.js";
 import { listTenantDevices, listUserDevices } from "../access/devices.js";
 import { syncTenantAccess } from "../access/sync.js";
 import { roleAllows, servedByGateway, servedOnDevice } from "../access/compiler.js";
-import { serviceUrl } from "../shared/service-url.js";
-import { validateHostname, tenantIdForPublicLink, primaryHostname } from "../orchestrator/hostnames.js";
+import { isDeviceTlsMode, serviceUrl, type TlsMode } from "../shared/service-url.js";
+import { validateHostname, tenantIdForPublicLink, primaryHostname, liveHostnamesByTenant } from "../orchestrator/hostnames.js";
+import { nameHeldByOther } from "../acme/name-holds.js";
+import { deviceDomainLabel } from "../acme/protected-hosts.js";
 import { lintBoardText, parseBoardText, renderBoardHtml } from "../shared/board-text.js";
 import { config } from "../config.js";
 import { parseBody } from "./validation.js";
@@ -50,8 +52,8 @@ const postBody = z.object({
   name: z.string().optional(),
   /** Serve the name as an HTTPS web address through the gateway (ADR-0030). */
   web: z.boolean().optional(),
-  /** Where TLS ends for a web service: `gateway` (default) or `device` (ADR-0041, private board only). */
-  tlsMode: z.enum(["gateway", "device"]).optional(),
+  /** Where TLS ends for a web service: `gateway` (default), or on the device (`device`, `device-public`; private board only). */
+  tlsMode: z.enum(["gateway", "device", "device-public"]).optional(),
   /** Public board only: the roles whose members may connect. Empty or absent = every member. */
   roleIds: z.array(z.string().uuid()).max(MAX_POST_ROLES).optional(),
 });
@@ -61,8 +63,6 @@ const postPatch = postBody
   .omit({ board: true })
   .partial()
   .extend({ proto: z.enum(["tcp", "udp"]).optional(), board: z.enum(["public", "private"]).optional() });
-
-type Post = typeof servicePosts.$inferSelect;
 
 /** The role ids without repeats when all are roles of the tailnet; null when one is not. */
 async function tenantRoleIds(tenantId: string, ids: string[]): Promise<string[] | null> {
@@ -96,26 +96,77 @@ async function webServiceProblem(
 }
 
 /**
- * Why a post cannot be a device-mode web service (ADR-0041), or null.
- * The coordinator is only asked for its private service domain when the post becomes one.
+ * Why a post cannot be a device-mode web service (ADR-0041, ADR-0044), or null.
+ * The coordinator is only asked for the domain of the mode when the post changes to that mode.
  */
 async function deviceModeProblem(
-  post: { web: boolean; board: string },
+  post: { web: boolean; board: string; tlsMode: TlsMode },
+  tenant: { id: string; slug: string },
   checkDomain = true,
 ): Promise<{ status: number; error: string; code: string } | null> {
   if (!post.web) return { status: 400, error: "Device mode is for a web address: set web to true", code: "device_mode_needs_web" };
   if (post.board !== "private") {
     return { status: 400, error: "Device mode is available on the private board only", code: "device_mode_private_only" };
   }
-  if (checkDomain && !(await privateServiceDomain())) {
+  if (!checkDomain) return null;
+  if (post.tlsMode === "device-public") {
+    const domain = await deviceServiceDomain();
+    return domain
+      ? deviceLabelProblem(tenant, domain)
+      : { status: 400, error: "This instance has no device service domain, so public certificates are not available", code: "device_public_unavailable" };
+  }
+  if (!(await privateServiceDomain())) {
     return { status: 400, error: "This instance has no private service domain, so device mode is not available", code: "device_mode_unavailable" };
   }
   return null;
 }
 
+/**
+ * The refusal for a tailnet whose own address is the device service domain (`<label>.<BASE_DOMAIN>`), or null.
+ * Security: a service name there is also a name under the tailnet's address. New tailnets cannot take the label; an old one can have it.
+ */
+export async function deviceLabelProblem(
+  tenant: { id: string; slug: string },
+  domain: string | null,
+): Promise<{ status: number; error: string; code: string } | null> {
+  const label = deviceDomainLabel(domain);
+  if (!label) return null;
+  const live = (await liveHostnamesByTenant([tenant.id])).get(tenant.id) ?? [];
+  if (tenant.slug !== label && !live.includes(label)) return null;
+  return { status: 400, error: "The address of this tailnet is the device service domain, so public certificates are not available here", code: "device_public_unavailable" };
+}
+
+const NAME_TAKEN = { error: "That name is taken on this instance. A public certificate needs a name that no other service has", code: "name_taken" };
+
+type Post = typeof servicePosts.$inferSelect;
+
+export interface PostCertificate {
+  notAfter: Date;
+  fingerprint: string | null;
+  issuer: "own" | "public" | null;
+}
+
+/** What the author sees of the certificate on the device, or null when none is on record. */
+export function certificateOf(post: Pick<Post, "certNotAfter" | "certFingerprint" | "certIssuer">): PostCertificate | null {
+  return post.certNotAfter ? { notAfter: post.certNotAfter, fingerprint: post.certFingerprint, issuer: post.certIssuer } : null;
+}
+
+function withoutCertificate<P extends Post>(post: P): Omit<P, "certNotAfter" | "certFingerprint" | "certIssuer" | "certWarnedAt"> {
+  const { certNotAfter: _a, certFingerprint: _b, certIssuer: _c, certWarnedAt: _d, ...rest } = post;
+  return rest;
+}
+
+/** A post as its author reads it. */
+function forAuthor<P extends Post>(post: P) {
+  return { ...withoutCertificate(post), certificate: certificateOf(post) };
+}
+
+/** A post as a reviewer reads it. Certificate data is for the author only. */
+const forOthers = withoutCertificate;
+
 /** How the coordinator serves the name of a post. A change needs a new push of names and rules. */
 function servedAs(post: Parameters<typeof servedByGateway>[0]): string {
-  if (servedOnDevice(post)) return `device:${post.port}`;
+  if (servedOnDevice(post)) return `${post.tlsMode}:${post.port}`;
   return servedByGateway(post) ? `gateway:${post.port}` : "";
 }
 
@@ -146,11 +197,28 @@ async function nameIsTailnetAddress(name: string | null): Promise<boolean> {
   return name !== null && (await tenantIdForPublicLink(name)) !== null;
 }
 
-function isUniqueViolation(err: unknown): boolean {
-  return (err as { code?: string } | null)?.code === "23505";
+type PgError = { code?: string; constraint?: string; cause?: { code?: string; constraint?: string } };
+
+/** The constraint of a unique violation, "" when the driver names none, or null for another error. Drizzle wraps the driver's error. */
+function uniqueViolation(err: unknown): string | null {
+  const e = err as PgError | null;
+  const pg = e?.code === "23505" ? e : e?.cause?.code === "23505" ? e.cause : null;
+  return pg ? (pg.constraint ?? "") : null;
 }
 
-async function loadPost(tenantId: string, postId: string): Promise<Post | null> {
+/** Answers a unique violation of a service name; false for any other error. */
+function refuseNameInUse(err: unknown, res: Response): boolean {
+  const constraint = uniqueViolation(err);
+  if (constraint === null) return false;
+  if (constraint === "service_posts_device_public_name_idx") {
+    res.status(409).json(NAME_TAKEN);
+  } else {
+    res.status(409).json({ error: "That service name is already in use" });
+  }
+  return true;
+}
+
+export async function loadPost(tenantId: string, postId: string): Promise<Post | null> {
   const [post] = await db
     .select()
     .from(servicePosts)
@@ -304,7 +372,11 @@ boardsRouter.get("/api/tenants/:tenantId/boards/mine", requireAuth, tenantGuard(
     : [];
   const devices = await listUserDevices(result.tenant, userId).catch(() => []);
   const deviceById = new Map(devices.map((d) => [d.id, d]));
-  const domains = { serviceDomain: await httpsServiceDomain(), privateServiceDomain: await privateServiceDomain() };
+  const domains = {
+    serviceDomain: await httpsServiceDomain(),
+    privateServiceDomain: await privateServiceDomain(),
+    deviceServiceDomain: await deviceServiceDomain(),
+  };
   res.json({
     baseDomain: config.baseDomain,
     // The form offers "web address" only when the gateway can serve it
@@ -313,10 +385,12 @@ boardsRouter.get("/api/tenants/:tenantId/boards/mine", requireAuth, tenantGuard(
     serviceDomain: domains.serviceDomain,
     // The form offers device mode only when the coordinator has this domain (ADR-0041)
     privateServiceDomain: domains.privateServiceDomain,
+    // The form offers a public certificate on the device only when the coordinator has this domain (ADR-0044)
+    deviceServiceDomain: domains.deviceServiceDomain,
     // A web application accepts identity headers only from this address
     gatewayAddress: posts.some((p) => servedByGateway(p)) ? await getCoordinatorClient(result.tenant).gatewayAddress().catch(() => null) : null,
     posts: posts.map((p) => ({
-      ...p,
+      ...forAuthor(p),
       url: serviceUrl(p, domains),
       device: deviceById.get(p.nodeId) ?? null,
       connections:
@@ -346,7 +420,7 @@ boardsRouter.get("/api/tenants/:tenantId/boards/pending", requireAuth, reviewGua
     )
     .orderBy(servicePosts.createdAt)
     .limit(200);
-  res.json({ posts: posts.map(({ post, authorHandle }) => ({ ...post, authorHandle })) });
+  res.json({ posts: posts.map(({ post, authorHandle }) => ({ ...forOthers(post), authorHandle })) });
 });
 
 
@@ -375,10 +449,15 @@ boardsRouter.post("/api/tenants/:tenantId/boards/posts", requireAuth, tenantGuar
   }
   const tlsMode = data.tlsMode ?? "gateway";
   const webProblem =
-    (tlsMode === "device" ? await deviceModeProblem({ web: data.web ?? false, board: data.board }) : null) ??
+    (isDeviceTlsMode(tlsMode) ? await deviceModeProblem({ web: data.web ?? false, board: data.board, tlsMode }, result.tenant) : null) ??
     (data.web ? await webServiceProblem(named.name, data.proto, tlsMode === "gateway") : null);
   if (webProblem) {
     res.status(webProblem.status).json({ error: webProblem.error, code: webProblem.code });
+    return;
+  }
+  // Security: a certificate for the name can still be valid on the device of an earlier holder
+  if (tlsMode === "device-public" && named.name && (await nameHeldByOther(named.name, { tenantId: result.tenant.id, userId, postId: null }))) {
+    res.status(409).json(NAME_TAKEN);
     return;
   }
   if (data.roleIds?.length && data.board !== "public") {
@@ -455,12 +534,9 @@ boardsRouter.post("/api/tenants/:tenantId/boards/posts", requireAuth, tenantGuar
       }
     }
     if (post.name) await syncTenantAccess(result.tenant.id);
-    res.status(201).json(post);
+    res.status(201).json(forAuthor(post));
   } catch (err) {
-    if (isUniqueViolation(err)) {
-      res.status(409).json({ error: "That service name is already in use" });
-      return;
-    }
+    if (refuseNameInUse(err, res)) return;
     throw err;
   }
 });
@@ -523,11 +599,11 @@ boardsRouter.patch("/api/tenants/:tenantId/boards/posts/:postId", requireAuth, t
   // The rules of a web service hold for the post as it will be after this change
   const web = updates.web ?? post.web;
   const tlsMode = updates.tlsMode ?? post.tlsMode ?? "gateway";
-  const wasOnGateway = post.web && post.tlsMode !== "device";
+  const wasOnGateway = post.web && !isDeviceTlsMode(post.tlsMode);
   // A post never changes board; the answer is explicit for a device-mode post, which cannot be public
-  const board = tlsMode === "device" && data.board === "public" ? "public" : post.board;
+  const board = isDeviceTlsMode(tlsMode) && data.board === "public" ? "public" : post.board;
   const webProblem =
-    (tlsMode === "device" ? await deviceModeProblem({ web, board }, post.tlsMode !== "device") : null) ??
+    (isDeviceTlsMode(tlsMode) ? await deviceModeProblem({ web, board, tlsMode }, result.tenant, post.tlsMode !== tlsMode) : null) ??
     (web
       ? await webServiceProblem(
           updates.name !== undefined ? updates.name : post.name,
@@ -549,6 +625,20 @@ boardsRouter.patch("/api/tenants/:tenantId/boards/posts/:postId", requireAuth, t
   // A new public name is what members see and resolve: it needs a new approval
   // too (connections stay; they follow the same device and port)
   const renamed = updates.name !== undefined && updates.name !== post.name;
+  const newName = updates.name !== undefined ? updates.name : post.name;
+  if (
+    tlsMode === "device-public" &&
+    newName &&
+    (renamed || post.tlsMode !== "device-public") &&
+    (await nameHeldByOther(newName, { tenantId: result.tenant.id, userId, postId: post.id }))
+  ) {
+    res.status(409).json(NAME_TAKEN);
+    return;
+  }
+  // The certificate on record is for the old name or the old mode
+  if (renamed || tlsMode !== (post.tlsMode ?? "gateway")) {
+    Object.assign(updates, { certNotAfter: null, certFingerprint: null, certIssuer: null, certWarnedAt: null });
+  }
   const needsReview = !result.membership.isOriginator && result.tenant.requireServiceApproval;
   if (targetChanged && post.board === "public") {
     await db.delete(serviceConnections).where(eq(serviceConnections.postId, post.id));
@@ -588,12 +678,9 @@ boardsRouter.patch("/api/tenants/:tenantId/boards/posts/:postId", requireAuth, t
         link: "/#board/queue",
       });
     }
-    res.json(updated);
+    res.json(forAuthor(updated));
   } catch (err) {
-    if (isUniqueViolation(err)) {
-      res.status(409).json({ error: "That service name is already in use" });
-      return;
-    }
+    if (refuseNameInUse(err, res)) return;
     throw err;
   }
 });
@@ -683,7 +770,7 @@ async function review(req: Request, res: Response, approve: boolean) {
     body: approve ? `"${post.title}" is now on the public board.` : reason ? `"${post.title}": ${reason}` : `"${post.title}"`,
     link: "/#board",
   });
-  res.json(updated);
+  res.json(forOthers(updated));
 }
 
 boardsRouter.post("/api/tenants/:tenantId/boards/posts/:postId/approve", requireAuth, reviewGuard, (req, res) => review(req, res, true));

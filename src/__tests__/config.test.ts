@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { publicUrlProblem } from "../config.js";
+import { acmeDirectoryProblem, config, publicUrlProblem } from "../config.js";
 
 describe("PUBLIC_URL in production", () => {
   it("a production process without PUBLIC_URL does not start in loopback mode", () => {
@@ -14,5 +14,19 @@ describe("PUBLIC_URL in production", () => {
     expect(publicUrlProblem({ NODE_ENV: "production", DEV_LOOPBACK: "1" })).toBeNull();
     expect(publicUrlProblem({ NODE_ENV: "development" })).toBeNull();
     expect(publicUrlProblem({})).toBeNull();
+  });
+});
+
+describe("ACME settings", () => {
+  it("default to the Let's Encrypt production directory, with insecure mode off", () => {
+    expect(config.acmeDirectoryUrl).toBe("https://acme-v02.api.letsencrypt.org/directory");
+    expect(config.acmeAllowInsecure).toBe(false);
+    expect(config.acmeContactEmail).toBeUndefined();
+  });
+
+  it("a directory over http needs the test switch", () => {
+    expect(acmeDirectoryProblem({ acmeDirectoryUrl: "http://127.0.0.1:14000/dir", acmeAllowInsecure: false })).toMatch(/https/);
+    expect(acmeDirectoryProblem({ acmeDirectoryUrl: "http://127.0.0.1:14000/dir", acmeAllowInsecure: true })).toBeNull();
+    expect(acmeDirectoryProblem({ acmeDirectoryUrl: "https://acme-staging-v02.api.letsencrypt.org/directory", acmeAllowInsecure: false })).toBeNull();
   });
 });

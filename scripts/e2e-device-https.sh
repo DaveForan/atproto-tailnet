@@ -38,7 +38,7 @@ ADMIN_KEY="e2e-$(openssl rand -hex 24)"
 
 echo "=== Coordinator ==="
 docker run -d --name atn-e2e-coord --network "$NET" \
-  -e COORD_LISTEN=0.0.0.0:9443 -e COORD_ADMIN_KEY="$ADMIN_KEY" -e COORD_STORE_BACKEND=memory -e RUST_LOG=warn "$IMAGE" >/dev/null
+  -e COORD_LISTEN=0.0.0.0:9443 -e COORD_ADMIN_KEY="$ADMIN_KEY" -e COORD_STORE_BACKEND=memory -e COORD_DEVICE_SERVICE_DOMAIN=dev.ts.example.com -e RUST_LOG=warn "$IMAGE" >/dev/null
 COORD_IP=$(docker inspect atn-e2e-coord -f '{{(index .NetworkSettings.Networks "'"$NET"'").IPAddress}}')
 BASE="http://$COORD_IP:9443"
 # The admin calls run inside the network too.
@@ -90,7 +90,16 @@ CA="$T/ca"
 "$REPO/scripts/service-ca" issue pilot --dir "$CA" >/dev/null
 "$REPO/scripts/service-ca" issue notes --dir "$CA" >/dev/null
 "$REPO/scripts/service-ca" client laptop --dir "$CA" >/dev/null
-chmod -R a+rX "$CA"   # test only: the containers read the files as another user
+# A device-public service (ADR-0044). This CA stands in for a public certificate authority.
+PUB="$T/public"
+mkdir -p "$PUB"
+openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 2 -subj "/CN=Stand-in public CA" \
+  -addext "basicConstraints = critical, CA:TRUE" -keyout "$PUB/ca.key" -out "$PUB/ca.crt" 2>/dev/null
+openssl req -new -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -subj "/CN=wiki.dev.ts.example.com" \
+  -keyout "$PUB/wiki.key" -out "$PUB/wiki.csr" 2>/dev/null
+printf 'subjectAltName = DNS:wiki.dev.ts.example.com\nextendedKeyUsage = serverAuth\n' >"$PUB/ext"
+openssl x509 -req -in "$PUB/wiki.csr" -CA "$PUB/ca.crt" -CAkey "$PUB/ca.key" -days 2 -extfile "$PUB/ext" -out "$PUB/wiki.crt" 2>/dev/null
+chmod -R a+rX "$CA" "$PUB"   # test only: the containers read the files as another user
 cat >"$T/Caddyfile" <<'CADDY'
 {
 	auto_https off
@@ -105,9 +114,13 @@ https://pilot.svc.internal:7443 {
 	}
 	respond "hello from the device"
 }
+https://wiki.dev.ts.example.com:7445 {
+	tls /public/wiki.crt /public/wiki.key
+	respond "hello with a public certificate"
+}
 CADDY
 docker run -d --name atn-e2e-caddy --network container:atn-e2e-server \
-  -v "$T/Caddyfile:/etc/caddy/Caddyfile:ro" -v "$CA:/certs:ro" caddy:2-alpine >/dev/null
+  -v "$T/Caddyfile:/etc/caddy/Caddyfile:ro" -v "$CA:/certs:ro" -v "$PUB:/public:ro" caddy:2-alpine >/dev/null
 until docker logs atn-e2e-caddy 2>&1 | grep -q "serving initial configuration"; do sleep 0.5; done
 
 # A userspace client has no tailnet interface. It passes each tailnet connection to localhost.
@@ -127,7 +140,7 @@ docker run -d --name atn-e2e-caddy2 --network container:atn-e2e-userspace \
 until docker logs atn-e2e-caddy2 2>&1 | grep -q "serving initial configuration"; do sleep 0.5; done
 USERSPACE_ID=$(echo "$NODES" | json "[n['id'] for n in d['nodes'] if n.get('hostname','').startswith('userspace')][0]")
 
-api PUT "/api/tenants/$TENANT/dns" "{\"base_domain\":\"ts.example.com\",\"tailnet_label\":\"e2e\",\"records\":[{\"name\":\"pilot\",\"node\":$SERVER_ID,\"owner\":\"alice\",\"port\":7443,\"private\":true},{\"name\":\"notes\",\"node\":$USERSPACE_ID,\"owner\":\"alice\",\"port\":7444,\"private\":true}]}" >/dev/null
+api PUT "/api/tenants/$TENANT/dns" "{\"base_domain\":\"ts.example.com\",\"tailnet_label\":\"e2e\",\"records\":[{\"name\":\"pilot\",\"node\":$SERVER_ID,\"owner\":\"alice\",\"port\":7443,\"private\":true},{\"name\":\"notes\",\"node\":$USERSPACE_ID,\"owner\":\"alice\",\"port\":7444,\"private\":true},{\"name\":\"wiki\",\"node\":$SERVER_ID,\"owner\":\"alice\",\"port\":7445,\"private\":true,\"public_cert\":true}]}" >/dev/null
 ok "published pilot as a private service of alice on node $SERVER_ID"
 sleep 3
 
@@ -150,8 +163,8 @@ req.on("timeout", () => { console.log(`${addr} timeout`); process.exit(0); });
 req.on("error", (e) => { console.log(`${addr} error:${e.code || e.message}`); process.exit(0); });
 req.end();
 PROBE
-probe() { # client name mode [port]
-  docker run --rm --network "container:atn-e2e-$1" -v "$T/probe.mjs:/probe.mjs:ro" -v "$CA:/certs:ro" node:22-alpine node /probe.mjs "$2" "${4:-7443}" "$3" 2>&1 | tail -1
+probe() { # client name mode [port]; PROBE_CERTS selects the directory with ca.crt
+  docker run --rm --network "container:atn-e2e-$1" -v "$T/probe.mjs:/probe.mjs:ro" -v "${PROBE_CERTS:-$CA}:/certs:ro" node:22-alpine node /probe.mjs "$2" "${4:-7443}" "$3" 2>&1 | tail -1
 }
 # A direct connection to an address, with no name lookup.
 connect() { # client address [port]
@@ -183,6 +196,17 @@ expect "the owner's laptop can connect to the port" "$(connect laptop "$SERVER_I
 expect "a service on a userspace client opens from the owner's laptop" "$(probe laptop notes.svc.internal none 7444)" "^$USERSPACE_IP 200 hello from the userspace device$"
 expect "another member's device gets no name for it" "$(probe bob notes.svc.internal none 7444)" "^dns:(ENOTFOUND|ENODATA|ESERVFAIL)"
 STATUS=$(docker exec atn-e2e-bob tailscale status 2>/dev/null || true)
+
+echo "=== A device-public service: a name under the public device domain (ADR-0044) ==="
+DEVICE_DOMAIN=$(api GET /health | json "d['device_service_domain']")
+[ "$DEVICE_DOMAIN" = "dev.ts.example.com" ] && ok "health reports the device service domain" || fail "device_service_domain is '$DEVICE_DOMAIN'"
+expect "the owner's laptop opens it with only the public CA" "$(PROBE_CERTS=$PUB probe laptop wiki.dev.ts.example.com none 7445)" "^$SERVER_IP 200 hello with a public certificate$"
+expect "the private CA of the member does not vouch for it" "$(probe laptop wiki.dev.ts.example.com none 7445)" "^$SERVER_IP error:"
+expect "the name does not exist under the private domain" "$(PROBE_CERTS=$PUB probe laptop wiki.svc.internal none 7445)" "^dns:(ENOTFOUND|ENODATA|ESERVFAIL)"
+expect "an unknown name under the device domain does not exist" "$(PROBE_CERTS=$PUB probe laptop nope.dev.ts.example.com none 7445)" "^dns:(ENOTFOUND|ENODATA|ESERVFAIL)"
+expect "another member's device gets no name for it" "$(PROBE_CERTS=$PUB probe bob wiki.dev.ts.example.com none 7445)" "^dns:(ENOTFOUND|ENODATA|ESERVFAIL)"
+expect "another member's device cannot reach the port" "$(connect bob "$SERVER_IP" 7445)" "timeout|error|refused|closed"
+
 if echo "$STATUS" | grep -q "$SERVER_IP"; then fail "another member's device sees the server as a peer"; else ok "another member's device does not see the server"; fi
 
 if [ "$FAILED" = 0 ]; then echo "ALL CHECKS PASSED"; else echo "SOME CHECKS FAILED"; echo "--- coordinator log:"; docker logs atn-e2e-coord 2>&1 | tail -20; exit 1; fi

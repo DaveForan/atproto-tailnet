@@ -162,17 +162,19 @@ export class CoordinatorApiClient {
 
 
   /** Returns null when the coordinator is unreachable or unhealthy. */
-  async probeHealth(timeoutMs = HEALTH_TIMEOUT_MS): Promise<{ bootId: string; gateway: boolean; serviceDomain: string | null; privateServiceDomain: string | null } | null> {
+  async probeHealth(timeoutMs = HEALTH_TIMEOUT_MS): Promise<{ bootId: string; gateway: boolean; serviceDomain: string | null; privateServiceDomain: string | null; deviceServiceDomain: string | null } | null> {
     try {
       const res = await fetch(`${this.baseUrl}/health`, { signal: AbortSignal.timeout(timeoutMs) });
       if (!res.ok) return null;
-      const body = (await res.json().catch(() => ({}))) as { boot_id?: unknown; gateway?: unknown; service_domain?: unknown; private_service_domain?: unknown };
+      const body = (await res.json().catch(() => ({}))) as { boot_id?: unknown; gateway?: unknown; service_domain?: unknown; private_service_domain?: unknown; device_service_domain?: unknown };
       return {
         bootId: typeof body.boot_id === "string" ? body.boot_id : "unknown",
         gateway: body.gateway === true,
         serviceDomain: typeof body.service_domain === "string" && body.service_domain ? body.service_domain : null,
         privateServiceDomain:
           typeof body.private_service_domain === "string" && body.private_service_domain ? body.private_service_domain : null,
+        deviceServiceDomain:
+          typeof body.device_service_domain === "string" && body.device_service_domain ? body.device_service_domain.toLowerCase() : null,
       };
     } catch {
       return null;

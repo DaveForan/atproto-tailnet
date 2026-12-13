@@ -6,6 +6,8 @@ import {
   compileAccess,
   compileDns,
   findStaleAccess,
+  servedByGateway,
+  servedOnDevice,
   MAX_RULE_SOURCES,
   type CompileInput,
   type DnsInput,
@@ -188,6 +190,27 @@ describe("compileDns", () => {
     expect(record({ web: true, proto: "udp", port: 3000, tlsMode: "device" })).toEqual({ name: "notes", node: 10, owner: "u-alice" });
   });
 
+  it("a device-public web service is a private record that also asks for the public-certificate name", () => {
+    const device = { web: true, proto: "tcp", port: 7000, tlsMode: "device-public" };
+    expect(compileDns(input({ posts: [named(device)] })).records).toEqual([
+      { name: "notes", node: 10, owner: "u-alice", port: 7000, private: true, public_cert: true },
+    ]);
+  });
+
+  it("only a device-public web service has the member `public_cert`", () => {
+    const record = (post: Record<string, unknown>) => compileDns(input({ posts: [named(post)] })).records[0];
+    expect(record({ web: true, proto: "tcp", port: 3000, tlsMode: "device" })).not.toHaveProperty("public_cert");
+    expect(record({ web: true, proto: "tcp", port: 3000, tlsMode: "gateway" })).not.toHaveProperty("public_cert");
+    expect(record({ web: true, proto: "tcp", port: 3000 })).not.toHaveProperty("public_cert");
+    expect(record({ proto: "tcp", port: 3000 })).not.toHaveProperty("public_cert");
+    // The mode has meaning only for a web service
+    expect(record({ web: false, proto: "tcp", port: 3000, tlsMode: "device-public" })).toEqual({ name: "notes", node: 10, owner: "u-alice" });
+    expect(record({ web: true, proto: "udp", port: 3000, tlsMode: "device-public" })).toEqual({ name: "notes", node: 10, owner: "u-alice" });
+    // Never on the public board
+    const onPublic = named({ board: "public", web: true, proto: "tcp", port: 7000, tlsMode: "device-public" });
+    expect(compileDns(input({ posts: [onPublic], connections: [{ postId: "p1", nodeId: "20" }] })).records).toEqual([]);
+  });
+
   it("a device-mode web service on the public board gets no record", () => {
     const device = named({ board: "public", web: true, proto: "tcp", port: 8443, tlsMode: "device" });
     expect(compileDns(input({ posts: [device], connections: [{ postId: "p1", nodeId: "20" }] })).records).toEqual([]);
@@ -320,6 +343,8 @@ describe("deviceReach", () => {
       // Device mode: the coordinator adds the one rule, so the compiler and reach both have nothing
       post({ id: "p5", authorId: "u-alice", board: "private", name: "pilot", web: true, tlsMode: "device", port: 7000 }),
       post({ id: "p6", authorId: "u-alice", nodeId: "11", name: "wrong", web: true, tlsMode: "device", port: 7001 }),
+      post({ id: "p7", authorId: "u-alice", board: "private", name: "shop", web: true, tlsMode: "device-public", port: 7002 }),
+      post({ id: "p8", authorId: "u-alice", name: "wrong2", web: true, tlsMode: "device-public", port: 7003 }),
     ],
     connections: [
       { postId: "p1", nodeId: "20", userId: "u-bob" },
@@ -330,6 +355,7 @@ describe("deviceReach", () => {
       { postId: "p2", nodeId: "20", userId: "u-bob" },
       { postId: "p4", nodeId: "30", userId: "u-carol" },
       { postId: "p6", nodeId: "20", userId: "u-bob" },
+      { postId: "p8", nodeId: "20", userId: "u-bob" },
     ],
     shares: [
       share({ id: "s1", ownerId: "u-alice" }),
@@ -421,6 +447,17 @@ describe("device-mode web services (ADR-0041)", () => {
 
   it("are not served by the gateway and have no reach entry", () => {
     expect(deviceReach(base({ posts: [device] }), "10")).toEqual([]);
+  });
+
+  it("with a public certificate behave the same: no rule, no reach entry, not on the gateway", () => {
+    const pub = { ...device, tlsMode: "device-public" };
+    expect(servedOnDevice(pub)).toBe(true);
+    expect(servedByGateway(pub)).toBe(false);
+    expect(compileAccess(base({ posts: [pub] })).rules).toEqual([]);
+    expect(deviceReach(base({ posts: [pub] }), "10")).toEqual([]);
+    const wrong = { ...pub, board: "public" };
+    expect(compileAccess(base({ posts: [wrong], connections })).rules).toEqual([]);
+    expect(deviceReach(base({ posts: [wrong], connections }), "10")).toEqual([]);
   });
 
   it("on the public board open nothing to connected devices", () => {

@@ -420,6 +420,15 @@ files in each directory document the requirements of the strategy.
 
 A service in device mode (ADR-0041) has the name `<name>.<PRIVATE_SERVICE_DOMAIN>`. The default is `svc.internal`. The value must end in `.internal` or `.home.arpa`: no public certificate authority issues for these, so the operator cannot get a certificate for such a name.
 
+A device service with a public certificate (ADR-0044) has the name `<name>.<DEVICE_SERVICE_DOMAIN>`. The mode is off while the value is empty. To turn it on:
+
+1. Select a public domain that is not `SERVICE_DOMAIN` and not under it, for example `dev.ts.yourdomain.com`. Set `DEVICE_SERVICE_DOMAIN` in `.env`.
+2. Add one DNS record: `A` `*.dev.ts.yourdomain.com` to the server. The certificate authority asks for the challenge there, on port 80.
+3. Optional: set `ACME_CONTACT_EMAIL`. The certificate authority sends expiry and policy mail to it.
+4. Start the stack again. Caddy passes only `/.well-known/acme-challenge/*` of these names to the app. It holds no certificate for them.
+
+Each name of such a service goes into the public Certificate Transparency logs. Let's Encrypt issues at most 50 certificates for one registered domain in a week; the wildcard certificates of this instance count too.
+
 HTTPS service names (ADR-0038) are `<name>.<SERVICE_DOMAIN>`. The default is
 `svc.<BASE_DOMAIN>`. Caddy obtains a separate DNS-01 wildcard for
 `*.<SERVICE_DOMAIN>`, and only that certificate goes to the gateway. Devices

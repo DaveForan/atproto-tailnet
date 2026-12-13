@@ -19,6 +19,8 @@ import { invitationsRouter } from "./routes/invitations.js";
 import { devicesRouter } from "./routes/devices.js";
 import { securityRouter } from "./routes/security.js";
 import { boardsRouter } from "./routes/boards.js";
+import { ACME_CHALLENGE_PREFIX, acmeChallengeEnd, acmeChallengeRouter, serviceCertificatesRouter } from "./routes/service-certificates.js";
+import { serviceCaRouter } from "./routes/service-ca.js";
 import { sharingRouter } from "./routes/sharing.js";
 import { machineLockRouter } from "./routes/machine-lock.js";
 import { deviceSignInRouter } from "./routes/device-signin.js";
@@ -83,6 +85,16 @@ app.get("/internal/tls-check", async (req: Request, res: Response) => {
 // Behind Caddy, req.secure and req.ip come from X-Forwarded-*.
 // Without this, the secure cookie is never sent and per-IP limits see one client.
 app.set("trust proxy", config.trustProxy);
+
+// HTTP-01 answers for the public CA (ADR-0044). The request has the Host of a service and no session,
+// so it is answered before the session, CSRF and the 10/min `.well-known` limit. A CA validates from several addresses.
+app.use(
+  ACME_CHALLENGE_PREFIX,
+  rateLimit({ windowMs: 60 * 1000, limit: 120, standardHeaders: "draft-7", legacyHeaders: false, message: "Too many requests" }),
+);
+app.use(acmeChallengeRouter);
+// The prefix ends here: no other method or path under it reaches the session, the API or the static files
+app.use(ACME_CHALLENGE_PREFIX, acmeChallengeEnd);
 
 app.use(securityHeaders(config.publicUrl, isLoopbackDeployment));
 
@@ -226,6 +238,8 @@ app.use(securityRouter);
 app.use(deviceTrustRouter);
 app.use(deviceSignInRouter);
 app.use(boardsRouter);
+app.use(serviceCertificatesRouter);
+app.use(serviceCaRouter);
 app.use(sharingRouter);
 app.use(machineLockRouter);
 app.use(agentsRouter);

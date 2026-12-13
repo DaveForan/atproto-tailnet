@@ -1,0 +1,199 @@
+#!/usr/bin/env bash
+# Public certificate for a device-public service (ADR-0044).
+# The key is made here and stays here. The server gets only the signing request.
+# Needs bash, openssl and curl.
+set -euo pipefail
+umask 077
+
+usage() {
+  cat >&2 <<'EOF'
+Usage:
+  service-cert request <host> --server <url> --tailnet <id> --post <id>
+               [--token-file <file>] [--dir ~/.config/tailnet-service-certs]
+               [--renew-days N] [--force] [--trust <ca file>]
+  service-cert status [--dir <dir>] [--warn-days N]
+
+request  Asks the server for a certificate for <host> (the address that the
+         dashboard shows for the service). It does nothing while the present
+         certificate is valid for more than N days (30 by default).
+         The token is an agent token of the author of the service. It comes
+         from the file, or from the variable TAILNET_TOKEN.
+         --trust names the CA of a test server and of a test ACME service.
+status   Lists each certificate with the days that remain. The exit status is
+         3 when a certificate expires in fewer than N days (30 by default).
+
+Exit status of request: 0 = a new certificate, 4 = no renewal needed.
+EOF
+  exit 2
+}
+
+die() {
+  echo "service-cert: $*" >&2
+  exit 1
+}
+
+for tool in openssl curl; do
+  command -v "$tool" >/dev/null 2>&1 || die "$tool is not installed"
+done
+
+[ $# -ge 1 ] || usage
+cmd=$1
+shift
+
+host=""
+server=""
+tailnet=""
+post=""
+token_file=""
+dir="${HOME}/.config/tailnet-service-certs"
+renew_days=30
+warn_days=30
+force=0
+trust=""
+
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --server) [ $# -ge 2 ] || usage; server=$2; shift 2 ;;
+    --tailnet) [ $# -ge 2 ] || usage; tailnet=$2; shift 2 ;;
+    --post) [ $# -ge 2 ] || usage; post=$2; shift 2 ;;
+    --token-file) [ $# -ge 2 ] || usage; token_file=$2; shift 2 ;;
+    --dir) [ $# -ge 2 ] || usage; dir=$2; shift 2 ;;
+    --renew-days) [ $# -ge 2 ] || usage; renew_days=$2; shift 2 ;;
+    --warn-days) [ $# -ge 2 ] || usage; warn_days=$2; shift 2 ;;
+    --trust) [ $# -ge 2 ] || usage; trust=$2; shift 2 ;;
+    --force) force=1; shift ;;
+    -h|--help) usage ;;
+    -*) die "unknown option: $1" ;;
+    *)
+      [ "$cmd" = "request" ] && [ -z "$host" ] || usage
+      host=$1
+      shift
+      ;;
+  esac
+done
+
+# grep checks each line by itself, so a value with a line break could pass a check with one good line
+for value in "$cmd" "$host" "$server" "$tailnet" "$post" "$token_file" "$dir" "$renew_days" "$warn_days" "$trust"; do
+  case $value in *$'\n'* | *$'\r'*) die "an argument has a line break" ;; esac
+done
+
+label='[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?'
+uuid='[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}'
+
+# GNU, busybox and BSD date read the end date in three different ways
+days_left() {
+  local end secs
+  end=$(openssl x509 -in "$1" -noout -enddate 2>/dev/null | sed 's/^notAfter=//') || return 1
+  [ -n "$end" ] || return 1
+  secs=$(date -u -d "$end" +%s 2>/dev/null) ||
+    secs=$(date -u -D '%b %e %H:%M:%S %Y GMT' -d "$end" +%s 2>/dev/null) ||
+    secs=$(date -j -u -f '%b %e %H:%M:%S %Y %Z' "$end" +%s 2>/dev/null) ||
+    return 1
+  echo $(( (secs - $(date +%s)) / 86400 ))
+}
+
+case "$cmd" in
+  request)
+    [ -n "$host" ] && [ -n "$server" ] && [ -n "$tailnet" ] && [ -n "$post" ] || usage
+    printf '%s' "$host" | grep -Eq "^(${label}\.)+${label}$" && [ "${#host}" -le 253 ] || die "the host must be a lowercase DNS name: $host"
+    # Security: the token goes to this address. Only HTTPS keeps it secret.
+    printf '%s' "$server" | grep -Eq '^https://[A-Za-z0-9.-]+(:[0-9]{1,5})?/?$' || die "--server must be an https:// address with no path"
+    server=${server%/}
+    printf '%s' "$tailnet" | grep -Eq "^${uuid}$" || die "--tailnet must be the id of the tailnet"
+    printf '%s' "$post" | grep -Eq "^${uuid}$" || die "--post must be the id of the service"
+    printf '%s' "$renew_days" | grep -Eq '^[0-9]{1,3}$' || die "--renew-days must be a number"
+
+    key="$dir/$host.key"
+    crt="$dir/$host.crt"
+    if [ "$force" -eq 0 ] && [ -r "$crt" ] && [ -r "$key" ] &&
+      openssl x509 -in "$crt" -noout -checkend $((renew_days * 86400)) >/dev/null 2>&1; then
+      echo "The certificate for $host is valid for more than $renew_days days. No renewal."
+      exit 4
+    fi
+
+    if [ -n "$token_file" ]; then
+      [ -r "$token_file" ] || die "cannot read $token_file"
+      token=$(head -n 1 "$token_file")
+    else
+      token=${TAILNET_TOKEN:-}
+    fi
+    [ -n "$token" ] || die "no token. Use --token-file, or set TAILNET_TOKEN"
+    case $token in *[!A-Za-z0-9._~+/=-]*) die "the token has a character that is not permitted" ;; esac
+
+    trust_args=()
+    if [ -n "$trust" ]; then
+      [ -r "$trust" ] || die "cannot read $trust"
+      trust_args=(-CAfile "$trust")
+    fi
+
+    mkdir -p "$dir"
+    chmod 700 "$dir"
+    work=$(mktemp -d "$dir/.request.XXXXXX")
+    trap 'rm -rf "$work"' EXIT
+
+    openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-256 -out "$work/key" 2>/dev/null
+    openssl req -new -sha256 -key "$work/key" -subj "/CN=$host" -addext "subjectAltName = DNS:$host" -out "$work/csr"
+
+    # The token is in a file that only this user reads. An argument would show in the process list.
+    printf 'header = "Authorization: Bearer %s"\n' "$token" >"$work/auth"
+    status=$(curl --silent --show-error --max-time 180 --proto '=https' --tlsv1.2 \
+      --config "$work/auth" ${trust:+--cacert "$trust"} \
+      --header 'Content-Type: application/pkcs10' \
+      --header 'Accept: application/x-pem-file' \
+      --data-binary "@$work/csr" \
+      --output "$work/answer" --write-out '%{http_code}' \
+      "$server/api/tenants/$tailnet/boards/posts/$post/certificate") || die "the request to $server failed"
+    rm -f "$work/auth"
+    if [ "$status" != "200" ]; then
+      echo "service-cert: the server answered $status:" >&2
+      head -c 600 "$work/answer" >&2 || true
+      echo >&2
+      exit 1
+    fi
+
+    # Never trust the answer: the certificate must be for this key and this host, from a public CA.
+    openssl x509 -in "$work/answer" -noout 2>/dev/null || die "the answer is not a certificate"
+    [ "$(openssl x509 -in "$work/answer" -noout -pubkey | openssl sha256)" = "$(openssl pkey -in "$work/key" -pubout | openssl sha256)" ] ||
+      die "the certificate is not for the key that this device made"
+    openssl x509 -in "$work/answer" -noout -checkhost "$host" 2>/dev/null | grep -q 'does match' ||
+      die "the certificate is not for $host"
+    # Leaf first, then the intermediates. The system trust store has the root.
+    awk '/-----BEGIN CERTIFICATE-----/{n++} n>=2' "$work/answer" >"$work/chain"
+    if [ -s "$work/chain" ]; then
+      openssl verify ${trust_args[@]+"${trust_args[@]}"} -untrusted "$work/chain" "$work/answer" >/dev/null 2>&1 || die "the certificate does not verify against the public CAs of this device"
+    else
+      openssl verify ${trust_args[@]+"${trust_args[@]}"} "$work/answer" >/dev/null 2>&1 || die "the certificate does not verify against the public CAs of this device"
+    fi
+
+    chmod 600 "$work/key"
+    chmod 644 "$work/answer"
+    mv -f "$work/key" "$key"
+    mv -f "$work/answer" "$crt"
+    echo "Certificate (with chain): $crt"
+    echo "Key: $key"
+    openssl x509 -in "$crt" -noout -enddate | sed 's/^notAfter=/Expires: /'
+    ;;
+
+  status)
+    [ -z "$host" ] || usage
+    printf '%s' "$warn_days" | grep -Eq '^[0-9]{1,4}$' || die "--warn-days must be a number"
+    soon=0
+    found=0
+    for crt in "$dir"/*.crt; do
+      [ -e "$crt" ] || continue
+      found=1
+      if left=$(days_left "$crt"); then
+        mark="ok"
+        if [ "$left" -lt 0 ]; then mark="EXPIRED"; soon=1; elif [ "$left" -lt "$warn_days" ]; then mark="RENEW"; soon=1; fi
+        printf '%-8s %5d days  %s\n' "$mark" "$left" "$(basename "$crt")"
+      else
+        echo "unreadable  $(basename "$crt")"
+        soon=1
+      fi
+    done
+    [ "$found" -eq 1 ] || echo "No certificates in $dir"
+    [ "$soon" -eq 0 ] || exit 3
+    ;;
+
+  *) usage ;;
+esac

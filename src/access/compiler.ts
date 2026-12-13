@@ -164,9 +164,14 @@ function isWebService(post: WebPost): boolean {
   return Boolean(post.web && post.proto === "tcp" && post.port && post.name);
 }
 
-/** True for a web service whose TLS ends on the member's device (ADR-0041). The gateway is not in its path. */
+/** True for a web service whose TLS ends on the member's device (ADR-0041, ADR-0044). The gateway is not in its path. */
 export function servedOnDevice(post: WebPost): boolean {
-  return isWebService(post) && post.tlsMode === "device";
+  return isWebService(post) && (post.tlsMode === "device" || post.tlsMode === "device-public");
+}
+
+/** True for a device-mode web service whose name is under the device service domain (ADR-0044). */
+export function servedWithPublicCert(post: WebPost): boolean {
+  return isWebService(post) && post.tlsMode === "device-public";
 }
 
 /** True for a post that the gateway serves over HTTPS (ADR-0030). */
@@ -260,6 +265,8 @@ export interface CoordinatorDnsRecord {
   port?: number;
   /** Device mode (ADR-0041): the name is under the private service domain and resolves to the device. Absent otherwise: an older coordinator refuses unknown members. */
   private?: true;
+  /** With `private` (ADR-0044): the name is under the device service domain, for a certificate from a public CA. Absent otherwise. */
+  public_cert?: true;
 }
 
 export interface CoordinatorDns {
@@ -298,7 +305,8 @@ export interface DnsInput {
  * - A name equal to the tailnet's own label is skipped: it would shadow the
  *   namespace of device names.
  * - A device-mode web service gets `private: true` on the private board, and
- *   no record on the public board (ADR-0041, phase 1).
+ *   no record on the public board (ADR-0041, phase 1). With a public
+ *   certificate it also gets `public_cert: true` (ADR-0044).
  */
 export function compileDns(input: DnsInput): CoordinatorDns {
   const records: CoordinatorDnsRecord[] = [];
@@ -310,7 +318,11 @@ export function compileDns(input: DnsInput): CoordinatorDns {
     const onDevice = servedOnDevice(post);
     if (onDevice && post.board !== "private") continue;
     // A web service is reached on its HTTPS name: through the gateway, or on the device itself
-    const web = onDevice ? { port: post.port, private: true as const } : servedByGateway(post) ? { port: post.port } : {};
+    const web = onDevice
+      ? { port: post.port, private: true as const, ...(servedWithPublicCert(post) ? { public_cert: true as const } : {}) }
+      : servedByGateway(post)
+        ? { port: post.port }
+        : {};
     if (post.board === "private" && post.status !== "removed" && post.status !== "rejected") {
       records.push({ name: post.name, node, owner: post.authorId, ...web });
     } else if (post.board === "public" && post.status === "approved") {

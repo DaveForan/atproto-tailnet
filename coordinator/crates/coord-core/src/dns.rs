@@ -31,6 +31,10 @@ pub struct DnsRecord {
     /// and resolves to `node`. The gateway does not serve it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub private: bool,
+    /// With `private`: the name is `<name>.<device service domain>` and a public CA issues for it (ADR-0044).
+    /// The key stays on `node`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub public_cert: bool,
 }
 
 impl DnsRecord {
@@ -102,6 +106,10 @@ impl TenantDns {
             if r.private && (r.port.is_none() || r.owner.is_none() || !r.nodes.is_empty()) {
                 return Err("a private service needs a port and an owner, and no device list");
             }
+            // Security: the rules of a private service must hold. They keep the name and the port with the owner.
+            if r.public_cert && !r.private {
+                return Err("a public certificate name needs a private service");
+            }
             if r.nodes.len() > MAX_RECORD_NODES || r.owner.as_ref().is_some_and(|o| o.len() > 128) {
                 return Err("record visibility list too large");
             }
@@ -128,7 +136,7 @@ mod tests {
             base_domain: Some("ts.example.com".into()),
             tailnet_label: Some("quiet-harbor".into()),
             upstream: vec!["1.1.1.1".into(), "2606:4700:4700::1111".into()],
-            records: vec![DnsRecord { name: "notes".into(), node: 3, owner: Some("alice".into()), nodes: vec![], port: None, private: false }],
+            records: vec![DnsRecord { name: "notes".into(), node: 3, owner: Some("alice".into()), nodes: vec![], port: None, private: false, public_cert: false }],
         }
     }
 
@@ -168,6 +176,7 @@ mod tests {
             nodes,
             port,
             private: true,
+            public_cert: false,
         };
         let with = |r: DnsRecord| TenantDns { records: vec![r], ..dns() };
         assert!(with(record(Some("alice"), vec![], Some(8787))).validate().is_ok());
@@ -182,14 +191,33 @@ mod tests {
     }
 
     #[test]
+    fn a_public_certificate_name_needs_a_private_service() {
+        let record = |private, public_cert| DnsRecord { name: "pilot".into(), node: 3, owner: Some("alice".into()), nodes: vec![], port: Some(8787), private, public_cert };
+        let with = |r: DnsRecord| TenantDns { records: vec![r], ..dns() };
+        assert!(with(record(true, true)).validate().is_ok());
+        assert!(with(record(false, true)).validate().is_err());
+        assert!(with(DnsRecord { owner: None, ..record(true, true) }).validate().is_err(), "the private rules hold");
+        assert!(with(DnsRecord { port: None, ..record(true, true) }).validate().is_err());
+        assert!(with(DnsRecord { nodes: vec![9], ..record(true, true) }).validate().is_err());
+        assert!(!record(true, true).served_by_gateway());
+
+        let json = serde_json::to_value(record(true, true)).unwrap();
+        assert_eq!((&json["private"], &json["public_cert"]), (&serde_json::json!(true), &serde_json::json!(true)));
+        let private = serde_json::to_value(record(true, false)).unwrap();
+        assert!(private.get("public_cert").is_none(), "stored records of private services do not change");
+        let read: DnsRecord = serde_json::from_value(private).unwrap();
+        assert!(!read.public_cert);
+    }
+
+    #[test]
     fn record_visibility() {
-        let private = DnsRecord { name: "n".into(), node: 1, owner: Some("alice".into()), nodes: vec![], port: None, private: false };
+        let private = DnsRecord { name: "n".into(), node: 1, owner: Some("alice".into()), nodes: vec![], port: None, private: false, public_cert: false };
         assert!(private.visible_to(5, Some("alice")));
         assert!(!private.visible_to(5, Some("bob")));
         assert!(!private.visible_to(5, None));
-        let listed = DnsRecord { name: "n".into(), node: 1, owner: Some("alice".into()), nodes: vec![9], port: None, private: false };
+        let listed = DnsRecord { name: "n".into(), node: 1, owner: Some("alice".into()), nodes: vec![9], port: None, private: false, public_cert: false };
         assert!(listed.visible_to(9, Some("bob")));
-        let everyone = DnsRecord { name: "n".into(), node: 1, owner: None, nodes: vec![], port: None, private: false };
+        let everyone = DnsRecord { name: "n".into(), node: 1, owner: None, nodes: vec![], port: None, private: false, public_cert: false };
         assert!(everyone.visible_to(7, None));
     }
 }

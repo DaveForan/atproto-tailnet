@@ -317,6 +317,43 @@ async fn a_private_service_resolves_to_its_device_and_never_starts_a_gateway() {
 }
 
 #[tokio::test]
+async fn a_public_certificate_service_resolves_under_the_device_domain_and_never_starts_a_gateway() {
+    let (app, state) = setup();
+    assert!(state.set_private_service_domain("svc.internal".into()));
+    let (_, health) = call(&app, "GET", "/health".into(), None).await;
+    assert!(health["device_service_domain"].is_null());
+    assert!(state.set_device_service_domain("dev.example.net".into()));
+    assert!(!state.set_device_service_domain("other.example.net".into()), "set once");
+    let tenant = state.store().create_tenant("device-public".into(), None, None).await.unwrap().id;
+    let t = tenant.to_string();
+    let server = register(&app, &state, &t, "alice", 51, "alice-server").await;
+    let laptop = register(&app, &state, &t, "alice", 52, "alice-laptop").await;
+    let bob = register(&app, &state, &t, "bob", 53, "bob-laptop").await;
+    let pilot = serde_json::json!({ "name": "pilot", "node": server.id, "owner": "alice", "port": 8787, "private": true, "public_cert": true });
+    let (status, _) = call(&app, "PUT", format!("/api/tenants/{t}/dns"), Some(serde_json::json!({ "base_domain": BASE, "records": [pilot] }))).await;
+    assert_eq!(status, StatusCode::OK);
+
+    let map = netmap(&state, &laptop).await;
+    assert_eq!(record(&map, "pilot.dev.example.net"), Some(server.addr.to_string()));
+    assert_eq!(record(&map, "pilot.svc.internal"), None);
+    assert_eq!(record(&map, "pilot.svc.ts.example.com"), None, "never under the domain of the gateway certificate");
+    assert!(map["DNSConfig"]["Routes"]["dev.example.net"].as_array().is_some_and(|r| r.is_empty()), "{}", map["DNSConfig"]);
+
+    let other = netmap(&state, &bob).await;
+    assert_eq!(record(&other, "pilot.dev.example.net"), None);
+    assert!(!peer_names(&other).iter().any(|n| n.starts_with("alice-server")), "the service does not show the device to another member");
+
+    let (_, nodes) = call(&app, "GET", format!("/api/tenants/{t}/nodes"), None).await;
+    assert_eq!(nodes["nodes"].as_array().unwrap().len(), 3, "no gateway node was made");
+    let (_, health) = call(&app, "GET", "/health".into(), None).await;
+    assert_eq!(health["device_service_domain"], "dev.example.net");
+
+    let not_private = serde_json::json!({ "base_domain": BASE, "records": [{ "name": "pilot", "node": server.id, "owner": "alice", "port": 8787, "public_cert": true }] });
+    let (status, _) = call(&app, "PUT", format!("/api/tenants/{t}/dns"), Some(not_private)).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "a public certificate name needs a private service");
+}
+
+#[tokio::test]
 async fn a_service_port_of_zero_is_refused() {
     let (app, state) = setup();
     let tenant = state.store().create_tenant("bad-port".into(), None, None).await.unwrap().id;

@@ -253,6 +253,11 @@ async fn main() -> anyhow::Result<()> {
     if service_domain.as_deref().is_some_and(|d| d == private_service_domain || private_service_domain.ends_with(&format!(".{d}"))) {
         anyhow::bail!("COORD_PRIVATE_SERVICE_DOMAIN must not be the service domain or a name under it: the gateway holds a certificate for those names");
     }
+    let mut protected_hosts = parse_reserved_hosts(std::env::var("COORD_RESERVED_HOSTS").ok().as_deref())?;
+    protected_hosts.extend(derp_hostname.as_deref().map(|h| h.trim().trim_end_matches('.').to_ascii_lowercase()).filter(|h| !h.is_empty()));
+    protected_hosts.extend(std::env::var("COORD_DEVICE_AUTH_URL").ok().as_deref().and_then(url_host));
+    let device_service_domain =
+        parse_device_service_domain(std::env::var("COORD_DEVICE_SERVICE_DOMAIN").ok().as_deref(), service_domain.as_deref(), &private_service_domain, &protected_hosts)?;
     let gateway_cert = std::env::var("COORD_GATEWAY_CERT").ok().filter(|p| !p.is_empty());
     let gateway_key = std::env::var("COORD_GATEWAY_KEY").ok().filter(|p| !p.is_empty());
     if role.serves_relay() && (gateway_cert.is_none() || gateway_key.is_none()) {
@@ -349,6 +354,9 @@ async fn main() -> anyhow::Result<()> {
         state.set_service_domain(domain);
     }
     state.set_private_service_domain(private_service_domain);
+    if let Some(domain) = device_service_domain {
+        state.set_device_service_domain(domain);
+    }
     // Per-tenant configuration lives in the store. Other replicas report changes (ADR-0034).
     // A relay with a gateway needs them too: sign-in names, and new HTTPS services.
     if role.serves_control() || gateway_configured {
@@ -470,6 +478,50 @@ fn parse_private_service_domain(value: Option<&str>) -> anyhow::Result<String> {
         anyhow::bail!("COORD_PRIVATE_SERVICE_DOMAIN must be a lowercase name that ends in .internal or .home.arpa, got {domain:?}");
     }
     Ok(domain.to_string())
+}
+
+/// The device service domain (ADR-0044): a public domain for names that a public certificate authority issues for. Unset: off.
+/// Security: never the service domain, a name under it or a parent of it. The gateway holds a certificate for those names.
+/// Security: the same for each protected host. A member could get a certificate for that host, and devices would not resolve it.
+fn parse_device_service_domain(value: Option<&str>, service_domain: Option<&str>, private_service_domain: &str, protected_hosts: &[String]) -> anyhow::Result<Option<String>> {
+    let Some(domain) = value.map(str::trim).filter(|v| !v.is_empty()) else { return Ok(None) };
+    if domain.len() > 253 || domain.split('.').count() < 2 || !domain.split('.').all(coord_core::dns::is_dns_label) {
+        anyhow::bail!("COORD_DEVICE_SERVICE_DOMAIN must be a lowercase domain name, got {domain:?}");
+    }
+    let under = |name: &str, parent: &str| name == parent || name.ends_with(&format!(".{parent}"));
+    // No public certificate authority issues for these suffixes.
+    if ["internal", "home.arpa"].iter().any(|reserved| under(domain, reserved)) || domain == private_service_domain {
+        anyhow::bail!("COORD_DEVICE_SERVICE_DOMAIN must be a public domain, not one under .internal or .home.arpa and not the private service domain, got {domain:?}");
+    }
+    if service_domain.is_some_and(|s| under(domain, s) || under(s, domain)) {
+        anyhow::bail!("COORD_DEVICE_SERVICE_DOMAIN must not be the service domain, a name under it or a parent of it: the gateway holds a certificate for those names");
+    }
+    if let Some(host) = protected_hosts.iter().find(|h| under(domain, h) || under(h, domain)) {
+        anyhow::bail!("COORD_DEVICE_SERVICE_DOMAIN {domain:?} must not be the host {host:?}, a name under it or a parent of it; use a domain for device services only");
+    }
+    Ok(Some(domain.to_string()))
+}
+
+/// Host names of this deployment from `COORD_RESERVED_HOSTS` (comma-separated), in lowercase.
+fn parse_reserved_hosts(value: Option<&str>) -> anyhow::Result<Vec<String>> {
+    let mut hosts = Vec::new();
+    for entry in value.unwrap_or_default().split(',').map(|e| e.trim().to_ascii_lowercase()).filter(|e| !e.is_empty()) {
+        if entry.len() > 253 || !entry.split('.').all(coord_core::dns::is_dns_label) {
+            anyhow::bail!("COORD_RESERVED_HOSTS must be a comma-separated list of host names, got {entry:?}");
+        }
+        hosts.push(entry);
+    }
+    Ok(hosts)
+}
+
+/// The host of an http(s) URL in lowercase, when it is a DNS name.
+fn url_host(url: &str) -> Option<String> {
+    let (_, rest) = url.trim().split_once("://")?;
+    let authority = rest.split(['/', '?', '#']).next()?;
+    let host_port = authority.rsplit_once('@').map_or(authority, |(_, h)| h);
+    let host = host_port.rsplit_once(':').map_or(host_port, |(h, port)| if port.bytes().all(|b| b.is_ascii_digit()) { h } else { host_port });
+    let host = host.trim_end_matches('.').to_ascii_lowercase();
+    (host.len() <= 253 && host.split('.').all(coord_core::dns::is_dns_label)).then_some(host)
 }
 
 /// Minimum COORD_ADMIN_KEY length (32 chars ~ 128+ bits for a random key).
@@ -623,6 +675,65 @@ mod tests {
         assert!(parse_private_service_domain(Some("internal")).is_err());
         assert!(parse_private_service_domain(Some("Svc.internal")).is_err());
         assert!(parse_private_service_domain(Some("svc..internal")).is_err());
+    }
+
+    #[test]
+    fn device_service_domain_validation() {
+        let parse = |v| parse_device_service_domain(v, Some("svc.ts.example.com"), "svc.internal", &[]);
+        assert_eq!(parse(None).unwrap(), None);
+        assert_eq!(parse(Some(" ")).unwrap(), None);
+        assert_eq!(parse(Some("dev.example.net")).unwrap().as_deref(), Some("dev.example.net"));
+        assert_eq!(parse(Some("dev.ts.example.com")).unwrap().as_deref(), Some("dev.ts.example.com"), "under the base domain");
+        assert!(parse(Some("localhost")).is_err(), "one label");
+        assert!(parse(Some("Dev.example.net")).is_err());
+        assert!(parse(Some("dev..example.net")).is_err());
+        assert!(parse(Some("*.example.net")).is_err());
+        assert!(parse(Some("svc.internal")).is_err(), "the private service domain");
+        assert!(parse(Some("dev.internal")).is_err(), "no public certificate");
+        assert!(parse(Some("dev.home.arpa")).is_err());
+        assert!(parse(Some("svc.ts.example.com")).is_err(), "the service domain");
+        assert!(parse(Some("dev.svc.ts.example.com")).is_err(), "under the gateway certificate");
+        assert!(parse(Some("ts.example.com")).is_err(), "a parent of the service domain");
+        assert!(parse(Some("example.com")).is_err());
+        assert!(parse_device_service_domain(Some("ts.example.com"), None, "svc.internal", &[]).is_ok(), "no service domain");
+    }
+
+    #[test]
+    fn device_service_domain_keeps_clear_of_protected_hosts() {
+        let hosts = parse_reserved_hosts(Some("tailnets.example.com, control.example.com,derp.example.com")).unwrap();
+        let parse = |v: &str| parse_device_service_domain(Some(v), Some("svc.ts.example.com"), "svc.internal", &hosts);
+        assert_eq!(parse("dev.ts.example.com").unwrap().as_deref(), Some("dev.ts.example.com"));
+        assert_eq!(parse("dev.example.com").unwrap().as_deref(), Some("dev.example.com"), "a sibling of the hosts");
+        let parent = parse_device_service_domain(Some("example.com"), None, "svc.internal", &hosts).unwrap_err().to_string();
+        assert!(parent.contains("tailnets.example.com"), "the error names the host: {parent}");
+        for host in ["tailnets.example.com", "control.example.com", "derp.example.com"] {
+            assert!(parse(host).is_err(), "equal to {host}");
+            assert!(parse(&format!("dev.{host}")).is_err(), "under {host}");
+        }
+        let only = |host: &str| parse_device_service_domain(Some("example.net"), None, "svc.internal", &[host.to_string()]);
+        assert!(only("derp.example.net").is_err(), "a parent of the host");
+        assert!(only("derp.badexample.net").is_ok(), "a label boundary");
+    }
+
+    #[test]
+    fn reserved_hosts_validation() {
+        assert!(parse_reserved_hosts(None).unwrap().is_empty());
+        assert!(parse_reserved_hosts(Some(" , ,")).unwrap().is_empty());
+        assert_eq!(parse_reserved_hosts(Some(" Tailnets.Example.com ,,derp.example.com")).unwrap(), ["tailnets.example.com", "derp.example.com"]);
+        assert!(parse_reserved_hosts(Some("tailnets.example.com,https://control.example.com")).is_err(), "a URL is not a host name");
+        assert!(parse_reserved_hosts(Some("a..example.com")).is_err());
+        assert!(parse_reserved_hosts(Some("*.example.com")).is_err());
+    }
+
+    #[test]
+    fn url_host_reads_the_host_of_the_sign_in_url() {
+        assert_eq!(url_host("https://Tailnets.example.com/device").as_deref(), Some("tailnets.example.com"));
+        assert_eq!(url_host("https://tailnets.example.com:8444/device?x=1").as_deref(), Some("tailnets.example.com"));
+        assert_eq!(url_host("https://user@tailnets.example.com").as_deref(), Some("tailnets.example.com"));
+        assert_eq!(url_host("http://[::1]:3000/device"), None);
+        assert_eq!(url_host("tailnets.example.com/device"), None, "no scheme");
+        let hosts: Vec<String> = url_host("https://tailnets.example.com/device").into_iter().collect();
+        assert!(parse_device_service_domain(Some("example.com"), None, "svc.internal", &hosts).is_err());
     }
 
     #[test]

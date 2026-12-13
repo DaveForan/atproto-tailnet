@@ -38,6 +38,22 @@
 	respond "Unknown tailnet" 404
 }
 
+# Device services with a public certificate (ADR-0044). The certificate
+# authority asks for the challenge of a name here, over plain HTTP. Caddy holds
+# no certificate for these names: TLS ends on the device of the member.
+http://*.{$DEVICE_SERVICE_DOMAIN:device-services.invalid} {
+	@acme {
+		method GET HEAD
+		path /.well-known/acme-challenge/*
+	}
+	handle @acme {
+		reverse_proxy app:3000
+	}
+	handle {
+		respond "Not found" 404
+	}
+}
+
 # Shared control URL (ADR-0026): every tailnet's devices use this one host; the
 # pre-auth key alone selects the tailnet. Only the paths Tailscale clients need
 # reach the coordinator (its admin API is on the same port). Must not be under

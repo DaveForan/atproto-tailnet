@@ -115,9 +115,13 @@ mod service_rules_tests {
     use coord_core::{DnsRecord, TenantDns};
 
     fn dns(private: bool) -> TenantDns {
+        dns_with(private, false)
+    }
+
+    fn dns_with(private: bool, public_cert: bool) -> TenantDns {
         TenantDns {
             base_domain: Some("ts.example.com".into()),
-            records: vec![DnsRecord { name: "pilot".into(), node: 3, owner: Some("alice".into()), nodes: vec![], port: Some(8787), private }],
+            records: vec![DnsRecord { name: "pilot".into(), node: 3, owner: Some("alice".into()), nodes: vec![], port: Some(8787), private, public_cert }],
             ..Default::default()
         }
     }
@@ -130,6 +134,15 @@ mod service_rules_tests {
             assert_eq!((rules[0].src_owner.as_deref(), rules[0].dst_node), (Some("alice"), 3));
             assert!(rules[0].src_nodes.is_empty());
             assert_eq!((rules[0].ports[0].first, rules[0].ports[0].last), (8787, 8787));
+        }
+    }
+
+    #[test]
+    fn a_public_certificate_service_gets_the_rules_of_a_private_service() {
+        for gateway in [Some(9), None] {
+            assert_eq!(service_rules(&dns_with(true, true), gateway, &[1, 2, 3], &|_| Some("alice")), service_rules(&dns(true), gateway, &[1, 2, 3], &|_| Some("alice")));
+            assert_eq!(service_rules(&dns_with(true, true), gateway, &[1, 2, 3], &|_| Some("alice")).len(), 1);
+            assert!(service_rules(&dns_with(true, true), gateway, &[1, 2, 3], &|_| Some("bob")).is_empty());
         }
     }
 

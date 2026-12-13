@@ -19,6 +19,10 @@ import { sweepWaitingDevices } from "./waiting-devices.js";
 import { isLeader } from "./leader.js";
 import { recheckStoredHandles } from "../identity/stored-handle.js";
 import { notifyRefusedMachines } from "./machine-refusals.js";
+import { sweepCertificateExpiry } from "./certificate-expiry.js";
+import { sweepAcmeState } from "../acme/issuance.js";
+
+const CERT_SWEEP_INTERVAL_MS = 3_600_000;
 
 /** Boot id of the coordinator whose in-memory state is in sync; null when not synced. */
 let syncedBootId: string | null = null;
@@ -160,6 +164,7 @@ export function startHealthMonitor(intervalMs = 60_000): void {
   logger.info({ intervalMs }, "starting health monitor");
   let tick = 0;
   let sweeping = false;
+  let certSweepAt = 0;
   monitorTimer = setInterval(async () => {
     // With several replicas, only the leader does the sweep (ADR-0034)
     if (!isLeader()) return;
@@ -199,6 +204,15 @@ export function startHealthMonitor(intervalMs = 60_000): void {
         );
         await sweepExpiredOAuthStates().catch((err) =>
           logger.warn({ err }, "failed to sweep expired OAuth states"),
+        );
+        await sweepAcmeState().catch((err) =>
+          logger.warn({ err }, "failed to sweep ACME challenges and attempts"),
+        );
+      }
+      if (Date.now() - certSweepAt >= CERT_SWEEP_INTERVAL_MS) {
+        certSweepAt = Date.now();
+        await sweepCertificateExpiry().catch((err) =>
+          logger.warn({ err }, "failed to check service certificate expiry"),
         );
       }
     } catch (err) {

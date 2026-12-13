@@ -155,6 +155,8 @@ export const USER_NOTIFICATION_TYPES = [
   "service_post_approved",
   "service_post_rejected",
   "service_post_removed",
+  "service_certificate_expiring",
+  "service_certificate_issued",
   "share_offered",
   "share_requested",
   "share_active",

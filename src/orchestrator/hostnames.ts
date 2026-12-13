@@ -10,6 +10,7 @@ import { and, eq, inArray, isNull } from "drizzle-orm";
 import { db } from "../db/index.js";
 import { tenants, tenantHostnames } from "../db/schema.js";
 import { sharedControlUrl, tenantPublicUrl } from "../config.js";
+import { reservedDeviceLabel } from "../acme/protected-hosts.js";
 
 /** The db client or an open transaction. */
 export type DbExecutor = typeof db | Parameters<Parameters<typeof db.transaction>[0]>[0];
@@ -47,7 +48,8 @@ export function validateHostname(input: unknown): { ok: true; name: string } | {
   if (typeof input !== "string") return { ok: false, error: "invalid" };
   const name = input.trim().toLowerCase();
   if (!LABEL_RE.test(name) || name.includes("--")) return { ok: false, error: "invalid" };
-  if (RESERVED_HOSTNAMES.has(name)) return { ok: false, error: "reserved" };
+  // `<label>.<BASE_DOMAIN>` is the domain of device-public services (ADR-0044)
+  if (RESERVED_HOSTNAMES.has(name) || name === reservedDeviceLabel()) return { ok: false, error: "reserved" };
   return { ok: true, name };
 }
 

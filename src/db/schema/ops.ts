@@ -104,6 +104,10 @@ export const auditActionEnum = pgEnum("audit_action", [
   "recovery_codes_generated",
   "recovery_code_used",
   "step_up_refused",
+  "service_certificate_issued",
+  "service_certificate_failed",
+  "service_ca_updated",
+  "service_ca_removed",
 ]);
 
 export const auditLogs = pgTable(

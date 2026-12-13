@@ -6,3 +6,4 @@ export * from "./auth.js";
 export * from "./credentials.js";
 export * from "./federation.js";
 export * from "./ops.js";
+export * from "./certificates.js";

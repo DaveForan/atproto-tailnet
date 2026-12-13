@@ -364,6 +364,15 @@ impl CoordinatorState {
         self.caches.gateways.private_service_domain()
     }
 
+    /// Sets the domain of device services with a public certificate (ADR-0044). Call once, before any netmap.
+    pub fn set_device_service_domain(&self, domain: String) -> bool {
+        self.caches.gateways.set_device_service_domain(domain)
+    }
+
+    pub fn device_service_domain(&self) -> Option<&str> {
+        self.caches.gateways.device_service_domain()
+    }
+
     /// True when this deployment serves named HTTPS services: here, or on a relay process when this process is control only.
     pub fn serves_named_services(&self) -> bool {
         self.gateways().is_some() || (!self.role.serves_relay() && self.caches.gateways.service_domain().is_some())
@@ -423,7 +432,7 @@ mod tests {
     use super::*;
 
     fn record(name: &str, node: i64, owner: &str, nodes: &[i64], port: u16) -> DnsRecord {
-        DnsRecord { name: name.into(), node, owner: Some(owner.into()), nodes: nodes.to_vec(), port: Some(port), private: false }
+        DnsRecord { name: name.into(), node, owner: Some(owner.into()), nodes: nodes.to_vec(), port: Some(port), private: false, public_cert: false }
     }
 
     // Alice (node 10) posts a public "wiki" that Bob's laptop (node 30) is
@@ -462,6 +471,8 @@ mod tests {
     fn the_gateway_does_not_serve_a_private_service() {
         let mut private = record("pilot", 10, "alice", &[], 8787);
         private.private = true;
+        assert!(pick_record(std::slice::from_ref(&private), "pilot", 11, Some("alice")).is_none());
+        private.public_cert = true;
         assert!(pick_record(&[private], "pilot", 11, Some("alice")).is_none());
     }
 

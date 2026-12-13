@@ -9,6 +9,8 @@ import { logger } from "../logger.js";
 /** Lock keys of this application (any fixed, distinct 32-bit numbers). */
 export const LOCK_TAILNET_CREATION = 0x41544e01;
 export const LOCK_LEADER = 0x41544e02;
+/** A transaction lock (`pg_advisory_xact_lock`) for the counts and the claim of a certificate attempt. */
+export const LOCK_CERTIFICATE_ATTEMPTS = 0x41544e04;
 
 export interface LockClient {
   query(text: string, values?: unknown[]): Promise<{ rows: Array<Record<string, unknown>> }>;

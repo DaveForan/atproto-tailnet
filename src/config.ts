@@ -59,6 +59,15 @@ const configSchema = z.object({
    * Security: never enable it on a multi-tenant instance. Any tenant admin can then make the service POST to internal hosts.
    */
   webhookAllowPrivate: z.boolean().default(false),
+  /** ACME directory (RFC 8555) that issues the certificates of device-public services (ADR-0044). */
+  acmeDirectoryUrl: z.string().url().default("https://acme-v02.api.letsencrypt.org/directory"),
+  /** Contact address of the ACME account. */
+  acmeContactEmail: z.email().optional(),
+  /**
+   * Lets the ACME client use http and private addresses, for tests against a local Pebble.
+   * Security: never enable it in production. The CA's answers then come over an unprotected path.
+   */
+  acmeAllowInsecure: z.boolean().default(false),
   /** Federation stays off until its data plane works without Docker. */
   federationEnabled: z.boolean().default(false),
   /** Docker network that federation relay containers join. Only used with federation. */
@@ -103,6 +112,9 @@ export const config = configSchema.parse({
   atprotoPrivateKey: process.env.ATPROTO_PRIVATE_KEY,
   webhookAllowPrivate: process.env.WEBHOOK_ALLOW_PRIVATE === "true",
   federationEnabled: process.env.FEDERATION_ENABLED === "true",
+  acmeDirectoryUrl: process.env.ACME_DIRECTORY_URL || undefined,
+  acmeContactEmail: process.env.ACME_CONTACT_EMAIL || undefined,
+  acmeAllowInsecure: process.env.ACME_ALLOW_INSECURE === "true",
   federationRelayNetwork: process.env.FEDERATION_RELAY_NETWORK || undefined,
   trustProxy: process.env.TRUST_PROXY || undefined,
   collectiveKeyUpgrade: process.env.COLLECTIVE_KEY_UPGRADE === "1",
@@ -128,6 +140,15 @@ const coordUrl = new URL(config.coordinatorUrl);
 if (!["http:", "https:"].includes(coordUrl.protocol)) {
   throw new Error(`COORDINATOR_URL must use http or https protocol, got ${coordUrl.protocol}`);
 }
+
+/** Returns an error for an ACME directory that is not https while insecure ACME is off, else null. */
+export function acmeDirectoryProblem(cfg: { acmeDirectoryUrl: string; acmeAllowInsecure: boolean }): string | null {
+  if (cfg.acmeAllowInsecure || new URL(cfg.acmeDirectoryUrl).protocol === "https:") return null;
+  return "ACME_DIRECTORY_URL must use https (ACME_ALLOW_INSECURE=true is for tests against a local CA only)";
+}
+
+const acmeDirectoryError = acmeDirectoryProblem(config);
+if (acmeDirectoryError) throw new Error(acmeDirectoryError);
 
 /** True when the service runs on a loopback address (local development). */
 export const isLoopbackDeployment = ["localhost", "127.0.0.1", "[::1]"].includes(
@@ -171,6 +192,10 @@ export function federationKeyProblem(
 
 const federationKeyError = federationKeyProblem(config, isLoopbackDeployment);
 if (federationKeyError) throw new Error(federationKeyError);
+
+if (!isLoopbackDeployment && config.acmeAllowInsecure) {
+  logger.warn("ACME_ALLOW_INSECURE is on: the ACME client accepts http and private addresses. Use it for tests only.");
+}
 
 // Without operators, nobody can create a tailnet. This is a warning, not fatal:
 // the first deploy can set OPERATOR_DIDS later.

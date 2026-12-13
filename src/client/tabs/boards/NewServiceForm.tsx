@@ -2,7 +2,7 @@ import { useCallback, useState } from "react";
 import { useTenantMutation } from "../../hooks/useMutation";
 import { useToast } from "../../components/Toast";
 import { boardsService, type MyDevice, type NewPost, type TlsMode } from "../../services/boards";
-import { serviceUrl } from "../../../shared/service-url";
+import { isDeviceTlsMode, serviceUrl } from "../../../shared/service-url";
 import { AddDeviceInline } from "./AddDeviceInline";
 import { RolePicker } from "./RolePicker";
 
@@ -13,6 +13,7 @@ export function NewServiceForm({
   baseDomain,
   serviceDomain,
   privateServiceDomain,
+  deviceServiceDomain,
   gatewayAddress,
   httpsServices,
   onCreated,
@@ -23,6 +24,8 @@ export function NewServiceForm({
   serviceDomain: string | null;
   /** Domain of device-mode names; null when the instance does not offer device mode. */
   privateServiceDomain: string | null;
+  /** Domain of device-mode names with a public certificate; null when the instance does not offer them. */
+  deviceServiceDomain: string | null;
   gatewayAddress: string | null;
   httpsServices: boolean;
   onCreated: () => void;
@@ -45,13 +48,23 @@ export function NewServiceForm({
   );
   const choices = joined && !devices.some((d) => d.id === joined.id) ? [...devices, joined] : devices;
   // Device mode is for the private board only, and needs the coordinator's private service domain
-  const deviceOffered = Boolean(privateServiceDomain) && post.board === "private";
+  const ownCaOffered = Boolean(privateServiceDomain) && post.board === "private";
+  const publicCertOffered = Boolean(deviceServiceDomain) && post.board === "private";
+  const deviceOffered = ownCaOffered || publicCertOffered;
   const webOffered = httpsServices || deviceOffered;
-  const tlsMode: TlsMode = deviceOffered && (post.tlsMode === "device" || !httpsServices) ? "device" : "gateway";
+  const tlsMode: TlsMode =
+    publicCertOffered && post.tlsMode === "device-public"
+      ? "device-public"
+      : ownCaOffered && (post.tlsMode === "device" || !httpsServices)
+        ? "device"
+        : httpsServices || !publicCertOffered
+          ? "gateway"
+          : "device-public";
   const web = Boolean(webOffered && post.web && post.proto === "tcp" && post.name);
-  const onDevice = web && tlsMode === "device";
-  const domain = onDevice && privateServiceDomain ? privateServiceDomain : post.web && serviceDomain ? serviceDomain : baseDomain;
-  const url = web ? serviceUrl({ web, name: post.name, port: post.port, tlsMode }, { serviceDomain, privateServiceDomain }) : null;
+  const onDevice = web && isDeviceTlsMode(tlsMode);
+  const deviceDomain = tlsMode === "device-public" ? deviceServiceDomain : privateServiceDomain;
+  const domain = onDevice && deviceDomain ? deviceDomain : post.web && serviceDomain ? serviceDomain : baseDomain;
+  const url = web ? serviceUrl({ web, name: post.name, port: post.port, tlsMode }, { serviceDomain, privateServiceDomain, deviceServiceDomain }) : null;
   const valid = post.title.trim() && post.nodeId && post.port >= 1 && post.port <= 65535 && (post.board === "public" || post.name?.trim());
 
   const submit = async () => {
@@ -169,14 +182,24 @@ export function NewServiceForm({
                   <input type="radio" name="svc-tls-mode" value="gateway" checked={tlsMode === "gateway"} disabled={!httpsServices} onChange={() => set({ tlsMode: "gateway" })} />
                   <span>At the gateway: no setup, and the server of this instance can read the traffic</span>
                 </label>
-                <label className="check-row">
-                  <input type="radio" name="svc-tls-mode" value="device" checked={tlsMode === "device"} onChange={() => set({ tlsMode: "device" })} />
-                  <span>On my device: the server cannot read the traffic, and I supply the certificate</span>
-                </label>
+                {publicCertOffered && (
+                  <label className="check-row">
+                    <input type="radio" name="svc-tls-mode" value="device-public" checked={tlsMode === "device-public"} onChange={() => set({ tlsMode: "device-public" })} />
+                    <span>On my device, with a public certificate: no setup on the devices that open it, and the name of the service becomes public</span>
+                  </label>
+                )}
+                {ownCaOffered && (
+                  <label className="check-row">
+                    <input type="radio" name="svc-tls-mode" value="device" checked={tlsMode === "device"} onChange={() => set({ tlsMode: "device" })} />
+                    <span>On my device, with my own CA: the server cannot read the traffic, and I install my CA on each device that opens it</span>
+                  </label>
+                )}
               </fieldset>
             )}
             <p className="help-text">
-              {onDevice
+              {onDevice && tlsMode === "device-public"
+                ? <>It opens at <span className="mono">{url ?? `https://${post.name}.${domain}:<port>`}</span> on your own devices, with a certificate that each browser trusts. The key stays on your device: run <span className="mono">scripts/service-cert request</span> there to get the certificate, and again to renew it. Two limits: the name <span className="mono">{post.name || "<name>"}.{domain}</span> shows in public certificate logs, and a server that is not honest could get its own certificate for the name. That leaves a public record, but it is possible. For a tool that runs commands or shows private data, use your own CA. The application gets no <span className="mono">X-Tailnet-*</span> identity headers, so it must do its own sign-in.</>
+                : onDevice
                 ? <>It opens at <span className="mono">{url ?? `https://${post.name}.${domain}:<port>`}</span> on your own devices. The address has the port, unless the port is 443. The server of this instance cannot read the traffic. You create a certificate authority (CA) with <span className="mono">scripts/service-ca</span>, give the application a certificate for this name, and install the CA certificate on each device that opens the service. You renew the certificate before it expires. The application gets no <span className="mono">X-Tailnet-*</span> identity headers, so it must do its own sign-in.</>
                 : post.web && post.name
                 ? <>It opens at <span className="mono">https://{post.name}.{domain}</span> inside the tailnet, with a valid certificate. The application gets the account, the name and the device of each visitor in the headers <span className="mono">X-Tailnet-User-Did</span>, <span className="mono">X-Tailnet-User</span> and <span className="mono">X-Tailnet-Device</span>. It must listen on the tailnet address of the device, not only on localhost. It must trust these headers only on connections from the gateway{gatewayAddress ? <> (<span className="mono">{gatewayAddress}</span>)</> : null}, and use the DID, not the name, to decide access.</>

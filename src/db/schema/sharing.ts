@@ -48,7 +48,13 @@ export const servicePosts = pgTable(
     /** Served by the gateway as `https://<name>.<BASE_DOMAIN>` (ADR-0030). */
     web: boolean("web").notNull().default(false),
     /** Where TLS ends for a web service: the gateway, or the member's device (ADR-0041). */
-    tlsMode: text("tls_mode").notNull().$type<"gateway" | "device">().default("gateway"),
+    tlsMode: text("tls_mode").notNull().$type<"gateway" | "device" | "device-public">().default("gateway"),
+    /** Expiry, SHA-256 fingerprint and source ("own" or "public") of the certificate on the device (ADR-0044). */
+    certNotAfter: timestamp("cert_not_after", { withTimezone: true }),
+    certFingerprint: text("cert_fingerprint"),
+    certIssuer: text("cert_issuer").$type<"own" | "public">(),
+    /** When the author was last told that the certificate expires. */
+    certWarnedAt: timestamp("cert_warned_at", { withTimezone: true }),
     /** Roles whose members may connect to a public post. Empty means every member. */
     allowedRoleIds: jsonb("allowed_role_ids").notNull().$type<string[]>().default([]),
     status: text("status").notNull().$type<"pending" | "approved" | "rejected" | "removed">().default("pending"),
@@ -68,7 +74,12 @@ export const servicePosts = pgTable(
     uniqueIndex("service_posts_public_name_idx")
       .on(t.tenantId, t.name)
       .where(sql`${t.board} = 'public' AND ${t.status} <> 'removed' AND ${t.name} IS NOT NULL`),
-    check("service_posts_tls_mode_check", sql`${t.tlsMode} IN ('gateway', 'device')`),
+    // A public CA issues for a device-public name, so it is unique in the whole instance
+    uniqueIndex("service_posts_device_public_name_idx")
+      .on(sql`lower(${t.name})`)
+      .where(sql`${t.tlsMode} = 'device-public' AND ${t.status} <> 'removed'`),
+    index("service_posts_cert_not_after_idx").on(t.certNotAfter).where(sql`${t.certNotAfter} IS NOT NULL`),
+    check("service_posts_tls_mode_check", sql`${t.tlsMode} IN ('gateway', 'device', 'device-public')`),
   ],
 );
 

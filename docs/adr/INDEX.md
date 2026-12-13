@@ -53,6 +53,7 @@ Any state can move to **Deferred** (still on the roadmap; work is paused). A Pro
 | 0041 | End-to-end HTTPS for named services | 2026-12-04 | — | 0028, 0030, 0036, 0038 |
 | 0042 | Handle resolution against forged DNS | 2026-12-11 | — | 0003, 0025 |
 | 0043 | Red-team review of trust boundaries | 2026-12-11 | — | 0029, 0030, 0035, 0039, 0042 |
+| 0044 | Device services with a public certificate, CA distribution and expiry warnings | 2026-12-12 | — | 0030, 0038, 0041, 0043 |
 | 0039 | Every new device waits for admission | 2026-11-25 | — | 0023, 0032, 0035 |
 | 0040 | Remove the Headscale mode | 2026-11-26 | — | 0023, 0039 |
 

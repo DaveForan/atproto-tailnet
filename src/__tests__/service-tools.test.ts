@@ -45,6 +45,16 @@ describe("MCP service tools", () => {
     expect(TOOL_DEFS.find((d) => d.name === "list_services")!.description).toMatch(/tlsMode/);
   });
 
+  it("publish_service takes tls_mode device-public and says where the private key stays", async () => {
+    const [[, , body]] = await run("publish_service", { tailnet_id: T, device_id: "12", port: 7000, title: "Shop", name: "shop", web: true, tls_mode: "device-public" });
+    expect(body).toMatchObject({ tlsMode: "device-public" });
+    const tool = TOOL_DEFS.find((d) => d.name === "publish_service")!;
+    for (const fact of [/public CA/, /free on the whole instance/, /private key stays on the device/]) {
+      expect(tool.description).toMatch(fact);
+    }
+    expect(TOOL_DEFS.find((d) => d.name === "list_services")!.description).toMatch(/device-public/);
+  });
+
   it("refuses ids that could change the request path", async () => {
     await expect(run("publish_service", { tailnet_id: T, device_id: "../x", port: 1, title: "t" })).rejects.toThrow(/device_id/);
     await expect(run("remove_service", { tailnet_id: T, service_id: "1/../2" })).rejects.toThrow(/service_id/);

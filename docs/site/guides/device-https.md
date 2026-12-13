@@ -4,12 +4,15 @@ title: HTTPS That Ends on Your Device
 
 # HTTPS That Ends on Your Device
 
-A web service can use one of two modes. You select the mode for each service.
+A web service can use one of three modes. You select the mode for each service.
 
-| Mode | Where TLS ends | The server of the instance reads the traffic | Address |
-|------|----------------|----------------------------------------------|---------|
-| Gateway (default) | The gateway of the instance | Yes | `https://<name>.<service domain>` |
-| Device | Your device | No | `https://<name>.svc.internal:<port>` |
+| Mode | Where TLS ends | The server of the instance reads the traffic | Setup on a viewing device | Address |
+|------|----------------|----------------------------------------------|---------------------------|---------|
+| Gateway (default) | The gateway of the instance | Yes | None | `https://<name>.<service domain>` |
+| Device, public certificate | Your device | Only by an attack that leaves a public record | None | `https://<name>.<device service domain>:<port>` |
+| Device, your own CA | Your device | No | Install your CA one time | `https://<name>.svc.internal:<port>` |
+
+Most of this guide is about the mode with your own CA. The mode with a public certificate has its own section: [A public certificate: no setup on viewers](#a-public-certificate-no-setup-on-viewers).
 
 In gateway mode the gateway ends TLS, reads each request and sends it to your device. In device mode the browser talks TLS to your device. The server carries only ciphertext.
 
@@ -36,7 +39,7 @@ Device mode protects the content of your traffic. It does not hide everything, a
 - **The gateway checks.** The gateway checks access on each request. In device mode only the packet filter decides, and it checks only the start of a connection. An open connection stays open after access ends.
 - **The short address.** The address has the port, unless the service listens on port 443.
 - **Zero setup.** You create a certificate authority (CA), issue a certificate, configure TLS on the device, and install the CA certificate on each device that opens the service.
-- **Expiry warnings.** The dashboard cannot see your certificate. You must renew it in time.
+- **Automatic renewal.** You renew the certificate. The dashboard warns you when you record the certificate (see [Renew a certificate](#renew-a-certificate)).
 - **Other members.** They cannot open the service.
 
 A change of mode changes the address. The browser keeps stored data for each address, so you sign in to the application again.
@@ -181,7 +184,15 @@ Copy `ca.crt` (never `ca.key`) to the device. Before you install it, compare the
 openssl x509 -in ca.crt -noout -fingerprint -sha256
 ```
 
-The dashboard does not distribute the CA certificate. A hostile server would distribute its own.
+### Get the file from the dashboard
+
+You can store the CA certificate in the dashboard one time, and then download it on each device:
+
+1. On the device with the CA, open **Services → My services → Your service CA**, and select `ca.crt`. The dashboard accepts only a CA that is limited to the private service domain.
+2. On each viewing device, sign in to the dashboard, open the same card, and select **Download**.
+3. **Compare the fingerprint** that the device shows before you trust the file. It must be the fingerprint from step 1. A hostile server can offer another CA; only this comparison finds it.
+
+The CA certificate is public data. The CA key never goes to the dashboard.
 
 ### macOS
 
@@ -236,15 +247,46 @@ A new device needs the CA certificate before it can open the service.
 
 ## Renew a certificate
 
-There are no expiry warnings and there is no revocation list.
+There is no revocation list.
 
-1. See the expiry date: `openssl x509 -in pilot.svc.internal.crt -noout -enddate`.
+To get a warning, record the certificate: on **Services → My services**, select **Record certificate** on the service and give it the `.crt` file (never the key). The dashboard then shows the end date, and notifies you 21 days before it. Record the new certificate after each renewal.
+
+1. See the days that remain for all your certificates: `scripts/service-ca status`. The exit status is 3 when one has fewer than 30 days, so a timer can run the command and tell you.
 2. Before that date, run `scripts/service-ca issue pilot` again. The command replaces the key and the certificate.
 3. Copy the files to the service device if necessary, and load them again (`caddy reload`, or restart the application).
 
 The viewing devices need no change: they trust the CA, not the certificate.
 
 If a certificate key leaks, the certificate stays valid until it expires. If the CA key leaks, create a new CA in a new directory, issue new certificates, remove the old CA certificate from each device and install the new one.
+
+## A public certificate: no setup on viewers
+
+In this mode a public certificate authority (Let's Encrypt) issues the certificate, so each browser trusts it with no CA install. The key is made on your device and stays there. The form shows the choice only when the operator turned the mode on.
+
+Know two things before you select it:
+
+- **The name becomes public.** Each public certificate is in public logs. The name of the service shows there. The service stays reachable only from your own devices. Do not put a secret in the name.
+- **It is weaker against the server.** The server proves the name to the certificate authority for you. A hostile server could get its own certificate for the name and read the traffic. That attack leaves a permanent public record, but it is possible. For a tool that runs commands or shows private data, use your own CA.
+
+Steps:
+
+1. Add the service as in step 4, and select **On my device, with a public certificate**. The private board shows the address, for example `https://notes.dev.ts.example.com:7443`.
+2. Create an agent token for yourself: **Settings → Agent tokens → Create an agent token**. Select no permissions. Store the token in a file that only you can read (`chmod 600`). The tailnet must permit agent tokens (**Settings → Security → Allow agent tokens**; for a member who is not the originator, also **Allow member agent tokens** and the permission `create_agent_tokens`).
+3. On the device that runs the service:
+
+   ```sh
+   scripts/service-cert request notes.dev.ts.example.com \
+     --server https://tailnets.example.com \
+     --tailnet <tailnet id> --post <service id> \
+     --token-file ~/.config/tailnet-token
+   ```
+
+   The command makes a key, sends only the signing request, and writes `<host>.crt` (with the chain) and `<host>.key` to `~/.config/tailnet-service-certs`. It refuses a certificate that is not for its key and its name.
+4. End TLS on the device with these two files, as in step 3 of the other mode. Do not add the `client_auth` block unless you also made a CA for client certificates.
+
+A public certificate is valid for 90 days or less. Run the same command each day from a timer: it does nothing while more than 30 days remain (exit status 4), and it gets a new certificate after that. Load the new files into the application then (`caddy reload`). The dashboard records each certificate and warns you if the renewal stops.
+
+The server issues at most 3 certificates for one service in 24 hours, and you get a notification for each one. If you remove or rename the service, its name stays yours until the last certificate ends.
 
 ## If the address does not open
 

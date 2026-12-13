@@ -45,6 +45,10 @@ services:
       COORD_SERVICE_DOMAIN: ${SERVICE_DOMAIN:-svc.${BASE_DOMAIN:?BASE_DOMAIN must be set}}
       # Names of services whose TLS ends on the device (ADR-0041). Must end in .internal or .home.arpa
       COORD_PRIVATE_SERVICE_DOMAIN: ${PRIVATE_SERVICE_DOMAIN:-svc.internal}
+      # Names of device services with a public certificate (ADR-0044). Empty: the mode is off
+      COORD_DEVICE_SERVICE_DOMAIN: ${DEVICE_SERVICE_DOMAIN:-}
+      # Security: the device service domain must not cover these hosts (a member would get a certificate for them)
+      COORD_RESERVED_HOSTS: ${APP_DOMAIN:?APP_DOMAIN must be set},${CONTROL_DOMAIN:-},${DERP_DOMAIN:-}
       # Devices without an auth key are sent here to sign in (ADR-0032)
       COORD_DEVICE_AUTH_URL: ${PUBLIC_URL:?PUBLIC_URL must be set}/device
       COORD_ADMIN_KEY: ${COORDINATOR_API_KEY:?COORDINATOR_API_KEY must be set}
@@ -96,6 +100,10 @@ services:
       COORD_SERVICE_DOMAIN: ${SERVICE_DOMAIN:-svc.${BASE_DOMAIN:?BASE_DOMAIN must be set}}
       # Names of services whose TLS ends on the device (ADR-0041). Must end in .internal or .home.arpa
       COORD_PRIVATE_SERVICE_DOMAIN: ${PRIVATE_SERVICE_DOMAIN:-svc.internal}
+      # Names of device services with a public certificate (ADR-0044). Empty: the mode is off
+      COORD_DEVICE_SERVICE_DOMAIN: ${DEVICE_SERVICE_DOMAIN:-}
+      # Security: the device service domain must not cover these hosts (a member would get a certificate for them)
+      COORD_RESERVED_HOSTS: ${APP_DOMAIN:?APP_DOMAIN must be set},${CONTROL_DOMAIN:-},${DERP_DOMAIN:-}
       COORD_GATEWAY_CERT: /certs/tls.crt
       COORD_GATEWAY_KEY: /certs/tls.key
       # Direct paths to the gateway (ADR-0029 phase 2). Off when empty.
@@ -256,6 +264,9 @@ services:
       COORDINATOR_URL: http://coordinator:9443
       COORDINATOR_API_KEY: ${COORDINATOR_API_KEY:?COORDINATOR_API_KEY must be set}
       HANDLE_DNS_SERVERS: 10.250.252.2:5353
+      # Certificate authority for device services with a public certificate (ADR-0044)
+      ACME_DIRECTORY_URL: ${ACME_DIRECTORY_URL:-https://acme-v02.api.letsencrypt.org/directory}
+      ACME_CONTACT_EMAIL: ${ACME_CONTACT_EMAIL:-}
     expose:
       - "3000"
     healthcheck:
@@ -325,6 +336,8 @@ services:
       DERP_DOMAIN: ${DERP_DOMAIN:-derp.localhost}
       BASE_DOMAIN: ${BASE_DOMAIN:?BASE_DOMAIN must be set}
       SERVICE_DOMAIN: ${SERVICE_DOMAIN:-svc.${BASE_DOMAIN:?BASE_DOMAIN must be set}}
+      # Caddy passes only the ACME challenge path of these names to the app (ADR-0044)
+      DEVICE_SERVICE_DOMAIN: ${DEVICE_SERVICE_DOMAIN:-device-services.invalid}
       # DERP and STUN run in the relay service
       RELAY_UPSTREAM: relay:9443
       CF_API_TOKEN: ${CF_API_TOKEN:-}

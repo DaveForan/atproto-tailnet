@@ -13,6 +13,7 @@ Usage:
   service-ca init [--domain svc.internal] [--dir ~/.config/tailnet-service-ca]
   service-ca issue <name> [--domain <domain>] [--dir <dir>] [--days N]
   service-ca client <device> [--dir <dir>] [--days N]
+  service-ca status [--dir <dir>] [--warn-days N]
 
 init   Creates the CA key and the CA certificate. The certificate permits only
        names under the domain. It never replaces a CA that exists.
@@ -20,6 +21,8 @@ issue  Creates a key and a certificate for <name>.<domain> (397 days at most).
        It replaces an earlier key and certificate of the same name.
 client Creates a client certificate for one device (mutual TLS). A service
        that requires it refuses every device without one.
+status Lists each certificate with the days that remain. The exit status is 3
+       when a certificate expires in fewer than N days (30 by default).
 EOF
   exit 2
 }
@@ -39,12 +42,14 @@ name=""
 domain=""
 dir="${HOME}/.config/tailnet-service-ca"
 days=$MAX_DAYS
+warn_days=30
 
 while [ $# -gt 0 ]; do
   case "$1" in
     --domain) [ $# -ge 2 ] || usage; domain=$2; shift 2 ;;
     --dir) [ $# -ge 2 ] || usage; dir=$2; shift 2 ;;
     --days) [ $# -ge 2 ] || usage; days=$2; shift 2 ;;
+    --warn-days) [ $# -ge 2 ] || usage; warn_days=$2; shift 2 ;;
     -h|--help) usage ;;
     -*) die "unknown option: $1" ;;
     *)
@@ -56,7 +61,7 @@ while [ $# -gt 0 ]; do
 done
 
 # grep checks each line by itself, so a value with a line break could pass a check with one good line
-for value in "$cmd" "$name" "$domain" "$dir" "$days"; do
+for value in "$cmd" "$name" "$domain" "$dir" "$days" "$warn_days"; do
   case $value in *$'\n'* | *$'\r'*) die "an argument has a line break" ;; esac
 done
 
@@ -93,6 +98,7 @@ CN = Tailnet service CA ($domain)
 [ca]
 basicConstraints = critical, CA:TRUE, pathlen:0
 keyUsage = critical, keyCertSign, cRLSign
+extendedKeyUsage = serverAuth, clientAuth
 subjectKeyIdentifier = hash
 nameConstraints = critical, permitted;DNS:$domain, excluded;IP:0.0.0.0/0.0.0.0, excluded;IP:0:0:0:0:0:0:0:0/0:0:0:0:0:0:0:0
 EOF
@@ -187,6 +193,27 @@ EOF
     echo "For import on a device: $base.p12 (the password is in $base.p12.pass)"
     echo "Move the files to the client device, then delete them here."
     openssl x509 -in "$base.crt" -noout -enddate | sed 's/^notAfter=/Expires: /'
+    ;;
+
+  status)
+    [ -z "$name" ] || usage
+    [ -r "$ca_crt" ] || die "no CA in $dir. Run: service-ca init"
+    printf '%s' "$warn_days" | grep -Eq '^[0-9]{1,4}$' || die "--warn-days must be a number"
+    now=$(date +%s)
+    soon=0
+    for crt in "$dir"/*.crt; do
+      end=$(openssl x509 -in "$crt" -noout -enddate 2>/dev/null | sed 's/^notAfter=//') || true
+      [ -n "$end" ] || { echo "unreadable  $(basename "$crt")"; soon=1; continue; }
+      secs=$(date -u -d "$end" +%s 2>/dev/null) ||
+        secs=$(date -u -D '%b %e %H:%M:%S %Y GMT' -d "$end" +%s 2>/dev/null) ||
+        secs=$(date -j -u -f '%b %e %H:%M:%S %Y %Z' "$end" +%s 2>/dev/null) ||
+        { echo "unreadable  $(basename "$crt")"; soon=1; continue; }
+      left=$(( (secs - now) / 86400 ))
+      mark="ok"
+      if [ "$left" -lt 0 ]; then mark="EXPIRED"; soon=1; elif [ "$left" -lt "$warn_days" ]; then mark="RENEW"; soon=1; fi
+      printf '%-8s %5d days  %s\n' "$mark" "$left" "$(basename "$crt")"
+    done
+    [ "$soon" -eq 0 ] || exit 3
     ;;
 
   *) usage ;;

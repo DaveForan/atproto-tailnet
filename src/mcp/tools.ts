@@ -254,7 +254,7 @@ export const TOOL_DEFS: ToolDef[] = [
     description:
       "List the services of a tailnet that the caller can see: the public board, the caller's own posts on both boards " +
       "(with status and connected members), and the public services of sub-collectives (read only). " +
-      "A web service has tlsMode (gateway or device) and url, the full https address; a device-mode url has the port unless it is 443.",
+      "A web service has tlsMode (gateway, device or device-public) and url, the full https address; a device-mode url has the port unless it is 443.",
     shape: { tailnet_id: tailnetId },
     annotations: READ,
     run: async (api, a) => ({
@@ -274,6 +274,9 @@ export const TOOL_DEFS: ToolDef[] = [
       "tls_mode \"device\" (private board, needs web): TLS ends on the member's device, so the coordinator cannot read the traffic. " +
       "The member must supply a certificate from their own CA (scripts/service-ca) and install that CA on each viewing device; " +
       "the application gets no X-Tailnet-* headers, and the address is https://<name>.<private service domain>:<port>. " +
+      "tls_mode \"device-public\" is the same with a certificate from a public CA, so viewing devices install nothing: " +
+      "the address is https://<name>.<device service domain>:<port>, the name must be free on the whole instance, " +
+      "and the device sends a CSR to POST .../boards/posts/<id>/certificate (the private key stays on the device). " +
       "role_ids: only members with these roles may connect (public board).",
     shape: {
       tailnet_id: tailnetId,
@@ -285,7 +288,7 @@ export const TOOL_DEFS: ToolDef[] = [
       description: z.string().max(1000).optional(),
       proto: z.enum(["tcp", "udp"]).optional().describe("Default tcp"),
       web: z.boolean().optional().describe("Give it an https web address"),
-      tls_mode: z.enum(["gateway", "device"]).optional().describe("Where TLS ends for a web address. Default gateway"),
+      tls_mode: z.enum(["gateway", "device", "device-public"]).optional().describe("Where TLS ends for a web address. Default gateway"),
       role_ids: z.array(uuidArg()).max(20).optional().describe("Role ids from list_roles; public board only"),
     },
     annotations: WRITE,

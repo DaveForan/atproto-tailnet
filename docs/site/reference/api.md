@@ -108,15 +108,19 @@ Join request limits:
 | Method | Path | Permission | Description |
 |--------|------|-----------|-------------|
 | `GET` | `/api/tenants/:id/boards/public` | *any member* | Approved public posts. Each has `web`, `tlsMode` and, for a viewer who can open it, `url` |
-| `GET` | `/api/tenants/:id/boards/mine` | *any member* | The caller's posts on both boards, with `tlsMode` and `url`. Also `httpsServices`, `serviceDomain` and `privateServiceDomain` (null when the instance does not offer device mode) |
+| `GET` | `/api/tenants/:id/boards/mine` | *any member* | The caller's posts on both boards, with `tlsMode`, `url` and `certificate` (`{notAfter, fingerprint, issuer}` or null; only the author sees it). Also `httpsServices`, `serviceDomain`, `privateServiceDomain` and `deviceServiceDomain` (each null when the instance does not offer that mode) |
 | `POST` | `/api/tenants/:id/boards/posts` | *any member*; `create_posts` for the public board | Body `{board, title, nodeId, port, proto?, name?, description?, web?, tlsMode?, roleIds?}` |
 | `PATCH` | `/api/tenants/:id/boards/posts/:postId` | the author | The same fields, all optional, without `board` |
 | `DELETE` | `/api/tenants/:id/boards/posts/:postId` | the author, or `manage_board` for a public post | Remove the post |
+| `POST` | `/api/tenants/:id/boards/posts/:postId/certificate` | the author | `device-public` only. Body `{csr}` (PEM), or the PEM with `Content-Type: application/pkcs10`. Answers `{certificate, notAfter, fingerprint}`; with `Accept: application/x-pem-file`, the PEM chain |
+| `PUT` | `/api/tenants/:id/boards/posts/:postId/certificate-info` | the author | Device modes. Body `{pem}`: the public certificate of the service. The dashboard then warns before it expires |
+| `DELETE` | `/api/tenants/:id/boards/posts/:postId/certificate-info` | the author | Forget the recorded certificate |
 
-`web: true` gives the post an HTTPS address. `tlsMode` selects where TLS ends: `gateway` (default) or `device`. See the [device mode guide](../guides/device-https).
+`web: true` gives the post an HTTPS address. `tlsMode` selects where TLS ends: `gateway` (default), `device` (your own CA) or `device-public` (a public certificate; the key stays on the device). See the [device mode guide](../guides/device-https).
 
 - Gateway mode: `url` is `https://<name>.<serviceDomain>`.
 - Device mode: `url` is `https://<name>.<privateServiceDomain>:<port>`. There is no port when the port is 443.
+- Device mode with a public certificate: `url` is `https://<name>.<deviceServiceDomain>:<port>`. The name is unique in the instance (409 `name_taken`).
 
 Device mode answers 400 in these cases:
 
@@ -125,6 +129,18 @@ Device mode answers 400 in these cases:
 | `device_mode_needs_web` | `tlsMode: "device"` on a post that has no `web: true` (also when a change sets `web` to false) |
 | `device_mode_private_only` | The post is on the public board, or a change names `board: "public"` |
 | `device_mode_unavailable` | The coordinator reports no private service domain |
+| `device_public_unavailable` | `tlsMode: "device-public"`, and the coordinator reports no device service domain |
+
+The certificate request answers 400 `not_device_public` or `invalid_csr`, 409 `certificate_in_progress`, 429 `certificate_rate_limited` (3 for a service and 6 for a member in 24 hours, 20 for the instance in one hour) and 502 `acme_failed`, `acme_rate_limited` or `acme_challenge_failed` with the `detail` text of the certificate authority.
+
+A member can store the certificate of their own CA, to download it on each viewing device. These paths accept a dashboard session only:
+
+| Method | Path | Description |
+|--------|------|-------------|
+| `GET` | `/api/service-ca/mine` | `{ca: null}` or `{ca: {fingerprint, notAfter, subject, createdAt}}` |
+| `PUT` | `/api/service-ca/mine` | Body `{pem}`. Only a CA that is limited to the private service domain (400 `invalid_ca` with a `reason`) |
+| `DELETE` | `/api/service-ca/mine` | Remove it |
+| `GET` | `/api/service-ca/mine/ca.crt` | The file |
 
 A change of `tlsMode` is written to the audit log (`tenant_settings_updated`, operation `service_post_tls_mode_changed`, with `from` and `to`).
 

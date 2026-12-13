@@ -223,7 +223,7 @@ impl NetmapService {
             peers_changed: None,
             peers_removed: None,
             derp_map: Some(derp_map),
-            dns_config: Some(dns_view(node_id.as_i64(), self_owner, &ipv4.to_string(), &peers, &dns, gateway, self.gateways.service_domain(), self.gateways.private_service_domain())),
+            dns_config: Some(dns_view(node_id.as_i64(), self_owner, &ipv4.to_string(), &peers, &dns, gateway, self.gateways.service_domain(), self.gateways.private_service_domain(), self.gateways.device_service_domain())),
             packet_filter: Some(packet_filter),
             domain: Some(domain),
             user_profiles: Some(user_profiles),

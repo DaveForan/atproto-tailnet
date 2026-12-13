@@ -1156,6 +1156,8 @@ button.chip:disabled { cursor: default; opacity: 0.75; }
 
 .text-dim { color: var(--text-dim); }
 .text-sm { font-size: 13px; }
+.text-warning { color: var(--warning); }
+.break-all { overflow-wrap: anywhere; }
 .text-xs { font-size: 11px; }
 .mono { font-family: var(--font-mono); }
 .help-text { font-size: 13px; color: var(--text-dim); margin-bottom: 8px; }

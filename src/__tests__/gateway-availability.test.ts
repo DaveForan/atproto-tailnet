@@ -2,10 +2,15 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 
 const h = vi.hoisted(() => ({ probe: vi.fn() }));
-vi.mock("../config.js", () => ({ config: { coordinatorUrl: "http://coord", coordinatorApiKey: "k" } }));
+vi.mock("../config.js", () => ({
+  config: { coordinatorUrl: "http://coord", coordinatorApiKey: "k", publicUrl: "https://tailnet.example.org", controlDomain: "control.example.org", baseDomain: "ts.example.org" },
+}));
+vi.mock("../logger.js", () => ({ logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() } }));
 vi.mock("../orchestrator/coordinator-api.js", () => ({ CoordinatorApiClient: class { probeHealth = h.probe; } }));
 
-import { httpsServiceDomain, httpsServicesAvailable, privateServiceDomain, resetHttpsServicesCache } from "../orchestrator/gateway.js";
+import { reservedDeviceLabel } from "../acme/protected-hosts.js";
+import { validateHostname } from "../orchestrator/hostnames.js";
+import { deviceServiceDomain, httpsServiceDomain, httpsServicesAvailable, privateServiceDomain, resetHttpsServicesCache } from "../orchestrator/gateway.js";
 
 beforeEach(() => {
   vi.clearAllMocks();
@@ -53,5 +58,51 @@ describe("httpsServicesAvailable", () => {
     resetHttpsServicesCache();
     h.probe.mockResolvedValue(null);
     expect(await privateServiceDomain(1_000)).toBeNull();
+  });
+
+  it("offers public certificates on devices only with the coordinator's device service domain", async () => {
+    h.probe.mockResolvedValue({ bootId: "b", gateway: false, serviceDomain: null, privateServiceDomain: "svc.internal", deviceServiceDomain: "dev.example.com" });
+    expect(await deviceServiceDomain(1_000)).toBe("dev.example.com");
+    expect(await privateServiceDomain(1_000)).toBe("svc.internal");
+    resetHttpsServicesCache();
+    // A coordinator without the change does not report the domain
+    h.probe.mockResolvedValue({ bootId: "b", gateway: true, serviceDomain: "svc.ts.example.com", privateServiceDomain: "svc.internal" });
+    expect(await deviceServiceDomain(1_000)).toBeNull();
+    resetHttpsServicesCache();
+    h.probe.mockResolvedValue(null);
+    expect(await deviceServiceDomain(1_000)).toBeNull();
+  });
+
+  it.each([
+    ["the dashboard host", "tailnet.example.org"],
+    ["a parent of the dashboard host", "example.org"],
+    ["a name under the dashboard host", "dev.tailnet.example.org"],
+    ["the control domain", "control.example.org"],
+    ["a name under the control domain", "dev.control.example.org"],
+    ["the coordinator host", "coord"],
+    ["BASE_DOMAIN", "ts.example.org"],
+    ["a parent of BASE_DOMAIN", "ORG"],
+  ])("a device service domain that is %s is not used", async (_name, domain) => {
+    h.probe.mockResolvedValue({ bootId: "b", gateway: false, serviceDomain: null, privateServiceDomain: "svc.internal", deviceServiceDomain: domain });
+    expect(await deviceServiceDomain(1_000)).toBeNull();
+    expect(await privateServiceDomain(1_000)).toBe("svc.internal");
+  });
+
+  it("a device service domain under BASE_DOMAIN is used, and its label becomes a reserved tailnet address", async () => {
+    expect(validateHostname("dev")).toEqual({ ok: false, error: "reserved" });
+    expect(validateHostname("lab")).toEqual({ ok: true, name: "lab" });
+    h.probe.mockResolvedValue({ bootId: "b", gateway: false, serviceDomain: null, deviceServiceDomain: "Lab.ts.example.org" });
+    expect(await deviceServiceDomain(1_000)).toBe("Lab.ts.example.org");
+    expect(reservedDeviceLabel()).toBe("lab");
+    expect(validateHostname("lab")).toEqual({ ok: false, error: "reserved" });
+    expect(validateHostname("lab2")).toEqual({ ok: true, name: "lab2" });
+    // Two labels under BASE_DOMAIN, or another domain, reserve nothing
+    for (const domain of ["a.b.ts.example.org", "dev.example.com"]) {
+      resetHttpsServicesCache();
+      h.probe.mockResolvedValue({ bootId: "b", gateway: false, serviceDomain: null, deviceServiceDomain: domain });
+      expect(await deviceServiceDomain(1_000)).toBe(domain);
+      expect(reservedDeviceLabel()).toBeNull();
+    }
+    expect(validateHostname("lab")).toEqual({ ok: true, name: "lab" });
   });
 });

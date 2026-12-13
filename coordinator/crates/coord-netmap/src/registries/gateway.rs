@@ -11,6 +11,8 @@ pub struct GatewayRegistry {
     service_domain: OnceLock<String>,
     /// Names of services whose TLS ends on the device are `<name>.<private_service_domain>` (ADR-0041).
     private_service_domain: OnceLock<String>,
+    /// Names of device services with a public certificate are `<name>.<device_service_domain>` (ADR-0044). Unset: no such names.
+    device_service_domain: OnceLock<String>,
 }
 
 impl GatewayRegistry {
@@ -51,5 +53,14 @@ impl GatewayRegistry {
 
     pub fn private_service_domain(&self) -> Option<&str> {
         self.private_service_domain.get().map(String::as_str)
+    }
+
+    /// Sets the device service domain once. Returns false when it was already set.
+    pub fn set_device_service_domain(&self, domain: String) -> bool {
+        self.device_service_domain.set(domain).is_ok()
+    }
+
+    pub fn device_service_domain(&self) -> Option<&str> {
+        self.device_service_domain.get().map(String::as_str)
     }
 }

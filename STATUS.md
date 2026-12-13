@@ -10,6 +10,7 @@ Production (2026-12-12): all containers run `b43bd4d`, deployed with `deploy/dep
 
 Recent work, newest first:
 
+- **Device services with a public certificate, CA in the dashboard, expiry warnings (ADR-0044). Not deployed.** New mode `device-public`: TLS ends on the device with a Let's Encrypt certificate, no setup on viewers; the device sends a signing request (`scripts/service-cert`) and the server runs ACME. Off until the operator sets `DEVICE_SERVICE_DOMAIN` and adds the DNS record `*.<that domain>`. A member can store their CA certificate in the dashboard and download it on each device. The dashboard records certificate end dates and warns 21 days before. A security review found 8 faults; all are fixed. Tested: real Tailscale clients (`scripts/e2e-device-https.sh`), a real ACME server (Pebble) through the production Caddy block. Not tested: the new dashboard screens in a browser, Let's Encrypt itself.
 - **Red-team review of trust boundaries (ADR-0043).** Fixes for the same class of fault as ADR-0042: gateway identity headers (no direct access to web services, WebSocket upgrades only, `X-Tailnet-User-Did`), unique and rechecked handles, one machine for each node key, relay connection limits, pinned proxy addresses, a network check on device sign-in, and deployment hardening. The ADR lists the accepted risks.
 - **Handle resolution against forged DNS (ADR-0042).** A DNS answer for a handle counts only when the Bluesky API or `.well-known` (both TLS) gives the same DID. New compose service `resolver` (Unbound, DNSSEC validation, recursion from the root) for handle TXT lookups. Sign-in uses the same resolver.
 - **Dependency advisories.** snow 0.10.3, serde_json 1.0.157, url 2.5.9. RUSTSEC-2026-0620 (curve25519-dalek AVX-512) is ignored in `coordinator/.cargo/audit.toml`: it needs a nightly build, and we use X25519 only.
@@ -49,6 +50,7 @@ After the first start: sign in yourself before you share the URL, then connect C
 
 ## Not yet tested live
 
+- ADR-0044 in production: a certificate from Let's Encrypt, the new dashboard screens, the expiry notification.
 - A real Bluesky sign-in in production.
 - Device-mode HTTPS on macOS, iOS, Android and Windows, and in browsers with DNS over HTTPS or Private DNS. Linux clients pass (`scripts/e2e-device-https.sh`, and the userspace client in production).
 

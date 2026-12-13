@@ -58,7 +58,7 @@ Claude can use these tools:
 
 Each tool checks your permissions in the tailnet. A tool fails with the same error that the dashboard shows. `create_tailnet` works only if you can create a tailnet (operators and tailnet creators).
 
-`publish_service` takes `web` (an https address inside the tailnet) and `tls_mode`. The default `gateway` ends TLS at the gateway of the instance. With `device` (private board only), TLS ends on your device and the coordinator cannot read the traffic. You must supply a certificate from your own CA, and the application gets no `X-Tailnet-*` headers. See [HTTPS that ends on your device](device-https). `list_services` shows `tlsMode` and the full `url` of each web service.
+`publish_service` takes `web` (an https address inside the tailnet) and `tls_mode`. The default `gateway` ends TLS at the gateway of the instance. With `device` (private board only), TLS ends on your device and the coordinator cannot read the traffic. You must supply a certificate from your own CA, and the application gets no `X-Tailnet-*` headers. With `device-public` (when the instance offers it), TLS also ends on your device, with a public certificate that `scripts/service-cert` gets: viewers need no setup, but the name becomes public and the protection from the server is weaker. See [HTTPS that ends on your device](device-https). `list_services` shows `tlsMode` and the full `url` of each web service.
 
 Some tools are destructive. For example, they remove devices or members, or revoke keys. Their descriptions say so. Claude asks you before it uses them.
 

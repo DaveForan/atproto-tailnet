@@ -55,6 +55,7 @@ import { deviceSignInRouter } from "../routes/device-signin.js";
 import { agentsRouter } from "../routes/agents.js";
 import { hostnamesRouter } from "../routes/hostnames.js";
 import { sharingRouter } from "../routes/sharing.js";
+import { serviceCaRouter } from "../routes/service-ca.js";
 import { csrfTokenMatches } from "../routes/helpers.js";
 
 type Layer = {
@@ -110,7 +111,13 @@ describe("step-up on sensitive routes (ADR-0035)", () => {
     [sharingRouter, "post", "/api/tenants/:tenantId/shares/:shareId/accept"],
   ] as const;
 
-  it.each([...tenantRoutes, [deviceSignInRouter, "post", "/api/device-auth/:id/approve"]] as const)(
+  const accountRoutes = [
+    [deviceSignInRouter, "post", "/api/device-auth/:id/approve"],
+    [serviceCaRouter, "put", "/api/service-ca/mine"],
+    [serviceCaRouter, "delete", "/api/service-ca/mine"],
+  ] as const;
+
+  it.each([...tenantRoutes, ...accountRoutes] as const)(
     "%#: %s %s needs a fresh device proof",
     (router, method, path) => {
       expect(hasStepUp(router as unknown as Router, method, path)).toBe(true);
@@ -127,6 +134,8 @@ describe("step-up on sensitive routes (ADR-0035)", () => {
   it("reads stay without step-up", () => {
     expect(hasStepUp(aclRouter, "get", "/api/tenants/:tenantId/acl")).toBe(false);
     expect(hasStepUp(deviceSignInRouter, "get", "/api/device-auth/:id")).toBe(false);
+    expect(hasStepUp(serviceCaRouter, "get", "/api/service-ca/mine")).toBe(false);
+    expect(hasStepUp(serviceCaRouter, "get", "/api/service-ca/mine/ca.crt")).toBe(false);
   });
 
   it("a trusted-device session with an old proof is refused before the handler runs", async () => {

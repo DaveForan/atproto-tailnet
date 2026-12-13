@@ -48,12 +48,28 @@ export interface MyPost {
   tlsMode: TlsMode;
   /** The full HTTPS address of a web service, from the server. */
   url?: string | null;
+  /** The recorded certificate of a device-mode service (ADR-0044). */
+  certificate?: PostCertificate | null;
   /** Roles that may connect. Empty = every member. */
   allowedRoleIds: string[];
   status: "pending" | "approved" | "rejected";
   rejectReason: string | null;
   device: MyDevice | null;
   connections?: Array<{ userId: string; handle: string; devices: number }>;
+}
+
+export interface PostCertificate {
+  notAfter: string;
+  fingerprint: string;
+  /** `own`: from the member's CA. `public`: from a public certificate authority. */
+  issuer: "own" | "public";
+}
+
+export interface ServiceCa {
+  fingerprint: string;
+  notAfter: string;
+  subject: string;
+  createdAt: string;
 }
 
 export interface PendingPost extends Omit<MyPost, "device" | "connections"> {
@@ -77,7 +93,7 @@ export interface NewPost {
   proto: "tcp" | "udp";
   name?: string;
   web?: boolean;
-  /** Private board only: `device` ends TLS on the device (ADR-0041). */
+  /** Private board only: `device` and `device-public` end TLS on the device (ADR-0041, ADR-0044). */
   tlsMode?: TlsMode;
   /** Public board only: roles that may connect. Empty = every member. */
   roleIds?: string[];
@@ -94,6 +110,8 @@ export interface MyPosts {
   serviceDomain: string | null;
   /** Domain of device-mode names; null when the instance does not offer device mode. */
   privateServiceDomain?: string | null;
+  /** Domain of device-mode names with a public certificate; null when the instance does not offer them. */
+  deviceServiceDomain?: string | null;
   gatewayAddress?: string | null;
   posts: MyPost[];
 }
@@ -119,6 +137,9 @@ export const boardsService = {
   disconnectMember: (tid: string, postId: string, userId: string) =>
     tenantApi(tid, `/boards/posts/${postId}/connections/${userId}`, json("DELETE")),
 
+  recordCertificate: (tid: string, postId: string, pem: string) =>
+    tenantApi<{ certificate: PostCertificate }>(tid, `/boards/posts/${postId}/certificate-info`, json("PUT", { pem })),
+
   accessMode: (tid: string) =>
     tenantApi<{ mode: "open" | "member"; canEdit: boolean; mine: boolean }>(tid, "/access-mode"),
   setAccessMode: (tid: string, mode: "open" | "member") => tenantApi(tid, "/access-mode", json("PUT", { mode })),
@@ -128,4 +149,11 @@ export const boardsService = {
     tenantApi<{ text: string; canEdit: boolean; address: string }>(tid, "/controller-board"),
   setControllerBoard: (tid: string, text: string) => tenantApi(tid, "/controller-board", json("PUT", { text })),
   landing: () => api<{ name: string | null; text: string }>("/api/public/landing"),
+};
+
+export const serviceCaService = {
+  get: () => api<{ ca: ServiceCa | null }>("/api/service-ca/mine"),
+  put: (pem: string) => api("/api/service-ca/mine", json("PUT", { pem })),
+  remove: () => api("/api/service-ca/mine", json("DELETE")),
+  downloadPath: "/api/service-ca/mine/ca.crt",
 };
